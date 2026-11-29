@@ -1,0 +1,12 @@
+defaults:
+  - osdi_b1b_appworld_qwen3_8b_4l2r_b32_cap_4b_c128_25step
+  - _self_
+
+exp_name: osdi_b3_appworld_qwen3_8b_4l2r_b32_tau4_areal_25step
+output_dir: ./output/osdi_b3_appworld_qwen3_8b_4l2r_b32_tau4_areal_25step
+render_save_dir: ./output/osdi_b3_appworld_qwen3_8b_4l2r_b32_tau4_areal_25step/render
+checkpoint_config:
+  type: file_system
+  output_dir: ./output/osdi_b3_appworld_qwen3_8b_4l2r_b32_tau4_areal_25step/checkpoints
+
+trajectory_staleness_tolerance: 4

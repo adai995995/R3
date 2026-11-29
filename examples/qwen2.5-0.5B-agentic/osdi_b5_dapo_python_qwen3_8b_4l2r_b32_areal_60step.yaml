@@ -1,0 +1,12 @@
+defaults:
+  - osdi_b1_dapo_python_qwen3_8b_4l2r_b32_areal_3b_25step
+  - _self_
+
+exp_name: osdi_b5_dapo_python_qwen3_8b_4l2r_b32_areal_60step
+output_dir: ./output/osdi_b5_dapo_python_qwen3_8b_4l2r_b32_areal_60step
+render_save_dir: ./output/osdi_b5_dapo_python_qwen3_8b_4l2r_b32_areal_60step/render
+checkpoint_config:
+  type: file_system
+  output_dir: ./output/osdi_b5_dapo_python_qwen3_8b_4l2r_b32_areal_60step/checkpoints
+
+max_steps: 60

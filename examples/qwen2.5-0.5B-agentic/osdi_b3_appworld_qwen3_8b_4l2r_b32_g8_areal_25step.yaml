@@ -1,0 +1,18 @@
+defaults:
+  - osdi_b1_appworld_qwen3_8b_4l2r_b32_areal_3b_25step
+  - _self_
+
+exp_name: osdi_b3_appworld_qwen3_8b_4l2r_b32_g8_areal_25step
+output_dir: ./output/osdi_b3_appworld_qwen3_8b_4l2r_b32_g8_areal_25step
+render_save_dir: ./output/osdi_b3_appworld_qwen3_8b_4l2r_b32_g8_areal_25step/render
+checkpoint_config:
+  type: file_system
+  output_dir: ./output/osdi_b3_appworld_qwen3_8b_4l2r_b32_g8_areal_25step/checkpoints
+
+train_env_manager:
+  max_env_num_per_worker: 4
+  num_env_groups: 12
+  group_size: 8
+  tags: [AppWorld]
+  num_groups_partition: [12]
+  group_seed_base: 919100

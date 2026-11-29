@@ -1,0 +1,27 @@
+defaults:
+  - osdi_b1_appworld_qwen3_8b_4l2r_b32_helm_full_25step
+  - _self_
+
+exp_name: osdi_b3_appworld_qwen3_8b_4l2r_b32_tau4_helm_25step
+output_dir: ./output/osdi_b3_appworld_qwen3_8b_4l2r_b32_tau4_helm_25step
+render_save_dir: ./output/osdi_b3_appworld_qwen3_8b_4l2r_b32_tau4_helm_25step/render
+checkpoint_config:
+  type: file_system
+  output_dir: ./output/osdi_b3_appworld_qwen3_8b_4l2r_b32_tau4_helm_25step/checkpoints
+
+trajectory_staleness_tolerance: 4
+max_outstanding_trajectories: 128
+dynamic_admission_reserve_max: 96
+
+train_env_manager:
+  max_env_num_per_worker: 4
+  num_env_groups: 32
+  group_size: 4
+  tags: [AppWorld]
+  num_groups_partition: [32]
+  group_seed_base: 919100
+
+custom_envs:
+  AppWorld:
+    env_config:
+      server_count: 128
