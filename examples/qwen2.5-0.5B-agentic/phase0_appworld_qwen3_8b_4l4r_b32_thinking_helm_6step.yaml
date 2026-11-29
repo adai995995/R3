@@ -13,7 +13,7 @@ checkpoint_config:
 trajectory_admission_policy: version_adaptive
 max_outstanding_trajectories: 96
 version_adaptive_progress_floor_enabled: true
-adaptive_admission_reserve_trajectories: 4
+adaptive_admission_reserve_trajectories: 0
 adaptive_admission_bootstrap_reserve_groups: 0
 adaptive_admission_initial_finish_ratio: 0.5
 adaptive_admission_ewma_alpha: 0.5
@@ -28,14 +28,14 @@ dynamic_admission_reserve_enabled: true
 dynamic_admission_reserve_controller: latency_hill_climb
 dynamic_admission_reserve_shadow_mode: false
 dynamic_admission_reserve_min: 0
-dynamic_admission_reserve_max: 32
+dynamic_admission_reserve_max: 64
 dynamic_admission_reserve_additive_step: 0
 dynamic_admission_reserve_auto_step_fraction: 0.25
 dynamic_admission_reserve_warmup_versions: 0
 dynamic_admission_utility_window_versions: 2
 dynamic_admission_utility_improvement_margin: 0.03
 dynamic_admission_utility_settle_versions: 0
-dynamic_admission_queue_idle_fraction: 0.001
+dynamic_admission_queue_idle_fraction: 0.01
 
 # --- Module 2: Version-Aware Priority Scheduling & Completion-ETA Placement ---
 trajectory_scheduling_policy: version_priority
