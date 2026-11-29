@@ -1,0 +1,54 @@
+defaults:
+  - phase0_appworld_qwen3_8b_4l4r_b32_areal_6step
+  - _self_
+
+exp_name: phase0_taubench_airline_qwen3_8b_4l2r_b32_areal_6step
+output_dir: ./output/phase0_taubench_airline_qwen3_8b_4l2r_b32_areal_6step
+render_save_dir: ./output/phase0_taubench_airline_qwen3_8b_4l2r_b32_areal_6step/render
+checkpoint_config:
+  type: file_system
+  output_dir: ./output/phase0_taubench_airline_qwen3_8b_4l2r_b32_areal_6step/checkpoints
+
+sequence_length: 8192
+max_actions_per_traj: 20
+max_tokens_per_step: 512
+
+actor_infer:
+  device_mapping: list(range(4,6))
+  strategy_args:
+    strategy_config:
+      max_model_len: ${sequence_length}
+      max_num_batched_tokens: ${sequence_length}
+
+train_env_manager:
+  max_env_num_per_worker: 4
+  num_env_groups: 24
+  group_size: 4
+  tags: [TauBenchAirline]
+  num_groups_partition: [24]
+  group_seed_base: 919100
+
+val_env_manager:
+  max_env_num_per_worker: 4
+  num_env_groups: 4
+  group_size: 1
+  tags: [TauBenchAirline]
+  num_groups_partition: [4]
+
+custom_envs:
+  TauBenchAirline:
+    env_type: tau_bench
+    max_steps: ${max_actions_per_traj}
+    max_tokens_per_step: ${max_tokens_per_step}
+    http_timeout: 3600
+    env_manager_cls: roll.pipeline.agentic.env_manager.version_aware_proxy_env_manager.VersionAwareProxyEnvManager
+    agent_runner_cls: roll.pipeline.agentic.agent_runner.tau_bench_runner.TauBenchRunner
+    use_thread_lock: false
+    env_config:
+      domain: airline
+      task_split: test
+      task_ids: null
+      tool_call_parser: qwen25
+      trajectory_mode: traj
+      reward_granularity: binary
+      enable_thinking: false

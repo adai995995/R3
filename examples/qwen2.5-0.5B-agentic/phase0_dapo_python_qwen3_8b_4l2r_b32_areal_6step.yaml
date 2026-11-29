@@ -1,0 +1,19 @@
+defaults:
+  - phase0_dapo_python_qwen3_8b_4l4r_b32_areal_6step
+  - _self_
+
+exp_name: phase0_dapo_python_qwen3_8b_4l2r_b32_areal_6step
+output_dir: ./output/phase0_dapo_python_qwen3_8b_4l2r_b32_areal_6step
+render_save_dir: ./output/phase0_dapo_python_qwen3_8b_4l2r_b32_areal_6step/render
+checkpoint_config:
+  type: file_system
+  output_dir: ./output/phase0_dapo_python_qwen3_8b_4l2r_b32_areal_6step/checkpoints
+
+sequence_length: 8192
+
+actor_infer:
+  device_mapping: list(range(4,6))
+  strategy_args:
+    strategy_config:
+      max_model_len: ${sequence_length}
+      max_num_batched_tokens: ${sequence_length}
