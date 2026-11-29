@@ -1974,6 +1974,11 @@ def summarize_version_boundary_records(
     unfinished_expired_records = [
         record for record in unfinished_records if record.get("will_expire", False)
     ]
+    collateral_completed_expired_records = [
+        record
+        for record in expired_records
+        if record.get("runtime_state") == "completed_partial_group"
+    ]
     invested_records = [
         record
         for record in records
@@ -2005,6 +2010,21 @@ def summarize_version_boundary_records(
         ),
         "expired_trajectories": len(expired_records),
         "unfinished_expired_trajectories": len(unfinished_expired_records),
+        "collateral_completed_expired_trajectories": len(
+            collateral_completed_expired_records
+        ),
+        "collateral_completed_expired_logical_inference_tokens": sum(
+            int(record.get("inference_tokens", 0))
+            for record in collateral_completed_expired_records
+        ),
+        "collateral_completed_expired_tool_calls": sum(
+            int(record.get("tool_calls", 0))
+            for record in collateral_completed_expired_records
+        ),
+        "collateral_completed_expired_tool_wall_seconds": sum(
+            float(record.get("tool_wall_seconds", 0.0))
+            for record in collateral_completed_expired_records
+        ),
         "invested_trajectories": len(invested_records),
         "actions_completed": sum(int(record.get("actions_completed", 0)) for record in records),
         "inference_calls": sum(int(record.get("inference_calls", 0)) for record in records),
@@ -2080,6 +2100,22 @@ def summarize_rollout_goodput(
         for record in discard_records
         if str(record.get("discard_reason", "")).startswith("version_")
     ]
+    collateral_records = [
+        record
+        for record in stale_records
+        if record.get("discard_reason") == "version_expired_buffered"
+    ]
+    straggler_records = [
+        record
+        for record in stale_records
+        if record.get("discard_reason") == "version_expired_late_return"
+    ]
+    pool_expired_records = [
+        record
+        for record in stale_records
+        if record.get("discard_reason")
+        in ("version_expired_completed_pool", "version_stale_at_consume")
+    ]
 
     def total(records, field):
         return sum(int(record.get(field, 0)) for record in records)
@@ -2139,6 +2175,36 @@ def summarize_rollout_goodput(
         ),
         "rollout/stale_trajectories": len(stale_records),
         "rollout/stale_logical_inference_tokens": stale_inference_tokens,
+        "rollout/stale_collateral_completed_trajectories": len(
+            collateral_records
+        ),
+        "rollout/stale_collateral_completed_logical_inference_tokens": total(
+            collateral_records, "inference_tokens"
+        ),
+        "rollout/stale_collateral_completed_tool_calls": total(
+            collateral_records, "tool_calls"
+        ),
+        "rollout/stale_collateral_completed_tool_wall_seconds": total_seconds(
+            collateral_records, "tool_wall_seconds"
+        ),
+        "rollout/stale_inflight_straggler_trajectories": len(
+            straggler_records
+        ),
+        "rollout/stale_inflight_straggler_logical_inference_tokens": total(
+            straggler_records, "inference_tokens"
+        ),
+        "rollout/stale_inflight_straggler_tool_calls": total(
+            straggler_records, "tool_calls"
+        ),
+        "rollout/stale_inflight_straggler_tool_wall_seconds": total_seconds(
+            straggler_records, "tool_wall_seconds"
+        ),
+        "rollout/stale_completed_pool_expired_trajectories": len(
+            pool_expired_records
+        ),
+        "rollout/stale_completed_pool_expired_logical_inference_tokens": total(
+            pool_expired_records, "inference_tokens"
+        ),
         "rollout/raw_model_execute_seconds": raw_model_execute_seconds,
         "rollout/stale_model_execute_seconds": stale_model_execute_seconds,
         "rollout/raw_engine_step_seconds_attributed": raw_engine_step_seconds,
@@ -5503,6 +5569,11 @@ class GroupQueueManager:
                 self.runtime_estimator.policy_interval_seconds_ewma,
                 self.dynamic_starvation_high,
             )
+            if 0.0 < self.version_runtime_reconcile_wait_seconds < 30.0:
+                wait_seconds = max(
+                    wait_seconds,
+                    self.version_runtime_reconcile_wait_seconds,
+                )
             poll_seconds = compute_reconcile_poll_interval(
                 self.version_runtime_reconcile_interval_seconds,
                 wait_seconds,

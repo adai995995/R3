@@ -111,14 +111,14 @@ gem_math:
     agent_template: ${math_agent_template}
     env_config:
       max_steps: ${max_actions_per_traj}
-      dataset_name: open-r1/DAPO-Math-17k-Processed
+      dataset_name: /ufs_500T/xxl/agentic/version_driven/data/dapo-math-17k-processed.parquet
       question_key: prompt
       answer_key: solution
     tool_wrapper:
       wrapper_args:
         tool_reward: 0
         tool_success_reward: 0
-        max_tool_uses: 1
+        max_tool_uses: 15
       tool_configs:
         - tool_id: python_code
           tool_args:
