@@ -181,4 +181,5 @@ output/
 logs/
 tmp/
 .ml_tracker/
-:/
+:/Qwen/
+data/hotpotqa_train/

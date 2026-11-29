@@ -21,6 +21,8 @@ class QaEnv(GEMQaEnv):
     ):
         from datasets import tqdm
         tqdm.set_lock(tqdm.get_lock())
+        if dataset is None and isinstance(dataset_name, str) and dataset_name.endswith(".parquet"):
+            dataset = Dataset.from_parquet(dataset_name)
         super().__init__(dataset_name=dataset_name,
                          split=split,
                          dataset=dataset,

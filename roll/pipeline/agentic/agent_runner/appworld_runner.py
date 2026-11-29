@@ -1,4 +1,5 @@
 import json
+import os
 import time
 import uuid
 from typing import Any, Dict, List
@@ -76,9 +77,23 @@ class AppWorldRunner(AgentRunner):
             self.env_params.get("server_host", "http://127.0.0.1")
         ).rstrip("/")
         server_base_port = int(self.env_params.get("server_base_port", 18200))
-        self.server_url = f"{server_host}:{server_base_port + env_id}"
+        server_count = int(self.env_params.get("server_count", 0) or 0)
+        port_offset = (env_id % server_count) if server_count > 0 else env_id
+        self.server_url = f"{server_host}:{server_base_port + port_offset}"
         self.task_split = str(self.env_params.get("task_split", "train"))
         configured_task_ids = self.env_params.get("task_ids")
+        if not configured_task_ids:
+            split_file = str(
+                self.env_params.get(
+                    "dataset_file",
+                    f"/ufs_500T/xxl/agentic/version_driven/third_party/appworld/data/datasets/{self.task_split}.txt",
+                )
+            )
+            if os.path.exists(split_file):
+                with open(split_file, encoding="utf-8") as f:
+                    configured_task_ids = [
+                        line.strip() for line in f if line.strip()
+                    ]
         if not configured_task_ids:
             raise ValueError("AppWorldRunner requires a non-empty config.task_ids")
         self.task_ids = [str(task_id) for task_id in configured_task_ids]

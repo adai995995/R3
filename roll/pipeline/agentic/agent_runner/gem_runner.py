@@ -1,3 +1,4 @@
+import time
 from typing import Any, Dict, List, Union
 
 import httpx
@@ -30,8 +31,11 @@ class GEMRunner(AgentRunner):
         self.logger = get_logger()
         self.max_steps: int = env_config.get("max_steps", 10)
         self.http_timeout: float = float(env_config.get("http_timeout", 3600.0))
-        self.system_template: str = env_config["agent_system_template"]
-        self.agent_template = env_config["agent_template"]
+        self.system_template: str = env_config.get(
+            "agent_system_template", "You're a helpful assistant."
+        )
+        self.agent_template = env_config.get("agent_template", "{observation}")
+        self.runtime_metrics: Dict[str, float] = {}
         self.setup()
 
     def setup(self) -> None:
@@ -90,6 +94,9 @@ class GEMRunner(AgentRunner):
         ]
 
         rewards: List[float] = []
+        tool_calls = 0
+        tool_wall_seconds = 0.0
+        self.runtime_metrics = {"tool_calls": 0.0, "tool_wall_seconds": 0.0}
         try:
             with httpx.Client(timeout=self.http_timeout) as client:
                 for turn_index in range(1, self.max_steps+1):
@@ -101,7 +108,14 @@ class GEMRunner(AgentRunner):
                     assistant_content = resp_json["choices"][0]["message"].get("content", "")
                     messages.append({"role": "assistant", "content": assistant_content})
 
+                    step_started = time.perf_counter()
                     obs_text, reward, terminated, truncated, _ = self.env.step(assistant_content)
+                    tool_wall_seconds += max(0.0, time.perf_counter() - step_started)
+                    tool_calls += 1
+                    self.runtime_metrics = {
+                        "tool_calls": float(tool_calls),
+                        "tool_wall_seconds": float(tool_wall_seconds),
+                    }
                     rewards.append(reward)
 
                     if terminated or truncated:
