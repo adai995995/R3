@@ -81,6 +81,14 @@ async def create_async_llm(resource_placement_groups: List[Dict], **kwargs):
         os.environ["VLLM_USE_FLASHINFER_SAMPLER"] = "0"
         # os.environ["VLLM_ATTENTION_BACKEND"] = "FLASH_ATTN" # for 280 rollout pipeline 乱码
 
+    if (
+        Version(vllm.__version__) < Version("0.10.0")
+        and kwargs.get("scheduling_policy") == "priority"
+    ):
+        # vLLM 0.8.4 V1 rejects --scheduling-policy=priority in EngineArgs;
+        # ROLL's vLLM 0.8.4 V1 scheduler hook reorders the waiting queue directly.
+        kwargs["scheduling_policy"] = "fcfs"
+
     engine_args = AsyncEngineArgs(**kwargs)
     # VLLM_USE_V1 may be modified inside create_engine_config
     vllm_config = engine_args.create_engine_config(UsageContext.ENGINE_CONTEXT)

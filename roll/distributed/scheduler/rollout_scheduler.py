@@ -1438,9 +1438,7 @@ def _runtime_candidate_order(
             int(item[1]),
         )
     if estimate.feasible:
-        primary = float(
-            math.floor(float(estimate.laxity_seconds) / _LAXITY_BUCKET_SECONDS)
-        )
+        primary = float(-int(estimate.version_age))
         secondary = float(
             math.floor(float(estimate.eta_seconds) / _ETA_BUCKET_SECONDS)
         )
@@ -5081,6 +5079,32 @@ class GroupQueueManager:
         self.version_runtime_live_timely_supply = (
             expected_supply + admitted_trainable * admission_yield
         )
+        scheduling = self.version_runtime_controller.scheduling.decide(
+            VersionRuntimeState(
+                version=current_step,
+                learner_demand=self.rollout_batch_size,
+                safety_reserve=self.adaptive_reserve,
+                expected_existing_supply=expected_supply,
+                outstanding_trajectories=outstanding + admitted,
+                max_outstanding_trajectories=(
+                    self.max_outstanding_trajectories
+                    if self.max_outstanding_trajectories is not None
+                    else outstanding + admitted
+                ),
+                admission_width=width,
+                group_size=self.group_size,
+                staleness_tolerance=self.staleness_tolerance,
+                invested_candidate_groups=tuple(
+                    supply["invested_candidate_groups"]
+                ),
+                admission_enabled=True,
+                priority_enabled=(
+                    self.scheduling_policy == "version_priority"
+                ),
+                revision=self.version_runtime_revision,
+                candidate_estimates=tuple(supply["candidate_estimates"]),
+            )
+        )
         self.version_runtime_plan = replace(
             self.version_runtime_plan,
             revision=self.version_runtime_revision,
@@ -5097,6 +5121,10 @@ class GroupQueueManager:
             admission_deficit=deficit,
             admission_delta_trajectories=admitted,
             admission_operating_target=operating_target,
+            priority_enabled=scheduling.enabled,
+            priority_deadline_version=scheduling.deadline_version,
+            priority_candidate_groups=scheduling.candidate_groups,
+            priority_candidate_estimates=scheduling.candidate_estimates,
             plan_id=version_runtime_plan_id(
                 current_step, self.version_runtime_revision
             ),
