@@ -165,7 +165,7 @@ class TauBenchRunner(AgentRunner):
                         and isinstance(action.kwargs.get("content"), str)
                     ):
                         cleaned_content = re.sub(
-                            r"<think>.*?</think>\s*",
+                            r"<think>.*?(?:</think>|$)\s*",
                             "",
                             action.kwargs["content"],
                             flags=re.DOTALL,

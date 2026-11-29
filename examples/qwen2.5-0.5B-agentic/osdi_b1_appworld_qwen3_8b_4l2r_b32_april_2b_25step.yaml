@@ -9,8 +9,9 @@ checkpoint_config:
   type: file_system
   output_dir: ./output/osdi_b1_appworld_qwen3_8b_4l2r_b32_april_2b_25step/checkpoints
 
-trajectory_admission_policy: outstanding_watermark
-max_outstanding_trajectories: 64
+trajectory_admission_policy: step
+fixed_step_admission_trajectories: 64
+max_outstanding_trajectories: null
 trajectory_scheduling_policy: fifo
 version_adaptive_progress_floor_enabled: false
 dynamic_admission_reserve_enabled: false
