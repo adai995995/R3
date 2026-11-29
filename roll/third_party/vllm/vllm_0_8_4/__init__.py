@@ -38,6 +38,12 @@ async def generate(
                 self._run_output_handler())
 
         request_started_at = time.perf_counter()
+        if priority != 0:
+            extra_args = dict(
+                getattr(sampling_params, "extra_args", None) or {}
+            )
+            extra_args["_roll_priority"] = int(priority)
+            sampling_params.extra_args = extra_args
         q = await self.add_request(
             request_id,
             prompt,
@@ -45,7 +51,7 @@ async def generate(
             lora_request=lora_request,
             trace_headers=trace_headers,
             prompt_adapter_request=prompt_adapter_request,
-            priority=priority,
+            priority=0,
         )
         request_state = self.output_processor.request_states.get(request_id)
 

@@ -1,3 +1,4 @@
+from collections import deque
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,7 @@ from roll.third_party.vllm.vllm_0_8_4.request_kv_metrics import (
     pop_request_kv_metrics,
     record_engine_step_timing,
     record_scheduled_request_cached_tokens,
+    reorder_waiting_queue_by_priority,
 )
 
 
@@ -173,3 +175,27 @@ async def test_preserves_native_cached_token_measurement_and_adds_batch_metadata
     assert request_output.num_cached_tokens == 48
     assert request_output.roll_scheduler_batch_id == 9
     assert request_output.roll_scheduler_batch_size == 4
+
+
+def test_reorder_waiting_queue_by_priority_preserves_fifo_on_ties():
+    low_first = SimpleNamespace(
+        request_id="low-1",
+        sampling_params=SimpleNamespace(extra_args={"_roll_priority": 50}),
+    )
+    high = SimpleNamespace(
+        request_id="high",
+        sampling_params=SimpleNamespace(extra_args={"_roll_priority": 10}),
+    )
+    low_second = SimpleNamespace(
+        request_id="low-2",
+        sampling_params=SimpleNamespace(extra_args={"_roll_priority": 50}),
+    )
+    scheduler = SimpleNamespace(waiting=deque([low_first, high, low_second]))
+
+    reorder_waiting_queue_by_priority(scheduler)
+
+    assert [req.request_id for req in scheduler.waiting] == [
+        "high",
+        "low-1",
+        "low-2",
+    ]

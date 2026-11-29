@@ -311,6 +311,15 @@ class AgenticConfig(PPOConfig):
             "control_plane_profiler_max_samples",
             self.control_plane_profiler_max_samples,
         )
+        if self.trajectory_scheduling_policy == "version_priority":
+            self.router_args.router_config.setdefault(
+                "engine_priority_scheduling_enabled",
+                True,
+            )
+            self.router_args.router_config.setdefault(
+                "completion_eta_routing_enabled",
+                True,
+            )
         assert self.control_plane_profiler_max_samples > 0, (
             "control_plane_profiler_max_samples must be positive"
         )

@@ -415,6 +415,53 @@ def test_version_runtime_plan_boosts_only_feasible_completion_candidates():
     ] == ["1:1", "1:2"]
 
 
+def test_version_runtime_plan_bucketed_laxity_breaks_ties_by_grpo_sunk_cost():
+    plan = build_version_runtime_plan(
+        version=4,
+        learner_demand=8,
+        safety_reserve=0,
+        expected_existing_supply=0,
+        outstanding_trajectories=16,
+        max_outstanding_trajectories=32,
+        admission_width=8,
+        group_size=8,
+        staleness_tolerance=2,
+        invested_candidate_groups=[
+            (1, 1, 1, 3, 8),
+            (1, 2, 1, 9, 8),
+        ],
+        candidate_estimates=[
+            RuntimeCandidateEstimate(
+                "1:1",
+                0.8,
+                5.1,
+                1.2,
+                True,
+                1,
+                3,
+                8,
+                completed_trajectories=1,
+            ),
+            RuntimeCandidateEstimate(
+                "1:2",
+                0.8,
+                5.4,
+                2.4,
+                True,
+                1,
+                9,
+                8,
+                completed_trajectories=7,
+            ),
+        ],
+    )
+
+    # Both groups are feasible and fall into the same laxity bucket [0s, 3s)
+    # and ETA bucket [4s, 6s), so the 7/8 completed GRPO group ("1:2") must
+    # be prioritized ahead of the 1/8 group ("1:1").
+    assert plan.priority_candidate_groups == ("1:2", "1:1")
+
+
 def test_runtime_estimator_attributes_forecast_and_updates_from_outcome():
     estimator = RuntimeEstimator(
         initial_finish_ratio=0.5,

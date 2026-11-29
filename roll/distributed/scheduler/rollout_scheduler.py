@@ -938,6 +938,7 @@ class RuntimeCandidateEstimate:
     version_age: int
     progress_actions: int
     invested_trajectories: int
+    completed_trajectories: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -952,6 +953,9 @@ class RuntimeCandidateEstimate:
             "progress_actions": max(0, int(self.progress_actions)),
             "invested_trajectories": max(
                 0, int(self.invested_trajectories)
+            ),
+            "completed_trajectories": max(
+                0, int(self.completed_trajectories)
             ),
         }
 
@@ -1161,6 +1165,7 @@ class RuntimeEstimator:
         invested_trajectories: int,
         finish_bucket: str,
         runtime_summary: Dict[str, Any],
+        completed_trajectories: int = 0,
     ) -> RuntimeCandidateEstimate:
         remaining_actions = max(
             0, int(runtime_summary.get("frontier_remaining_actions", 0))
@@ -1195,8 +1200,9 @@ class RuntimeEstimator:
         )
         if self.policy_interval_seconds_ewma is None:
             feasible = True
-            # Preserve version slack as the dominant cold-start ordering.
-            laxity_seconds = float(slack_versions) * 1e9 - eta_seconds
+            # Preserve version slack as the dominant cold-start ordering;
+            # tie-break by shorter ETA and higher group sunk cost.
+            laxity_seconds = float(slack_versions) * 1e9
         else:
             deadline_seconds = (
                 slack_versions + 1
@@ -1215,6 +1221,7 @@ class RuntimeEstimator:
             version_age=max(0, int(version_age)),
             progress_actions=max(0, int(progress_actions)),
             invested_trajectories=max(0, int(invested_trajectories)),
+            completed_trajectories=max(0, int(completed_trajectories)),
         )
 
     def predict_unfinished_supply(
@@ -1378,6 +1385,7 @@ class VersionRuntimeState:
     running_requests: int = 0
     queued_requests: int = 0
     inference_ready_trajectories: int = 0
+    tool_waiting_trajectories: int = 0
 
 
 @dataclass(frozen=True)
@@ -1408,10 +1416,14 @@ class TrajectorySchedulingDecision:
     candidate_estimates: Tuple[RuntimeCandidateEstimate, ...]
 
 
+_LAXITY_BUCKET_SECONDS = 3.0
+_ETA_BUCKET_SECONDS = 2.0
+
+
 def _runtime_candidate_order(
     item: Tuple[int, int, int, int, int],
     estimate_by_group: Dict[str, RuntimeCandidateEstimate],
-) -> Tuple[int, float, float, float, int, int]:
+) -> Tuple[int, float, float, float, float, float, int, int]:
     group_key = f"{int(item[0])}:{int(item[1])}"
     estimate = estimate_by_group.get(group_key)
     if estimate is None:
@@ -1419,21 +1431,31 @@ def _runtime_candidate_order(
             0,
             float(-int(item[2])),
             float(-int(item[3])),
+            0.0,
             -float(int(item[4])),
+            -float(int(item[3])),
             int(item[0]),
             int(item[1]),
         )
     if estimate.feasible:
-        primary = float(estimate.laxity_seconds)
-        secondary = float(estimate.eta_seconds)
+        primary = float(
+            math.floor(float(estimate.laxity_seconds) / _LAXITY_BUCKET_SECONDS)
+        )
+        secondary = float(
+            math.floor(float(estimate.eta_seconds) / _ETA_BUCKET_SECONDS)
+        )
     else:
-        primary = float(estimate.eta_seconds)
-        secondary = -float(estimate.completion_probability)
+        primary = float(
+            math.floor(float(estimate.eta_seconds) / _ETA_BUCKET_SECONDS)
+        )
+        secondary = -round(float(estimate.completion_probability), 2)
     return (
         int(not estimate.feasible),
         primary,
         secondary,
+        -float(getattr(estimate, "completed_trajectories", 0)),
         -float(estimate.invested_trajectories),
+        -float(estimate.progress_actions),
         int(item[0]),
         int(item[1]),
     )
@@ -1483,7 +1505,8 @@ class FeedbackDrivenAdmissionController:
             # once, then let bounded reconciliation correct a miss.
             supply_groups = math.ceil(deficit / trainable_width)
         runnable = max(
-            max(0, int(state.inference_ready_trajectories)),
+            max(0, int(state.inference_ready_trajectories))
+            + max(0, int(getattr(state, "tool_waiting_trajectories", 0))),
             max(0, int(state.running_requests))
             + max(0, int(state.queued_requests)),
         )
@@ -1611,6 +1634,7 @@ class VersionRuntimePlan:
     running_requests: int = 0
     queued_requests: int = 0
     inference_ready_trajectories: int = 0
+    tool_waiting_trajectories: int = 0
     worker_floor_trajectories: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
@@ -4299,6 +4323,10 @@ class GroupQueueManager:
                     unfinished_progress_max_actions = max(
                         unfinished_progress_max_actions, progress["max_actions"]
                     )
+                    completed_in_group = min(
+                        self.group_size,
+                        sum(1 for rollout in group.rollouts if rollout is not None),
+                    )
                     invested = min(
                         self.group_size,
                         max(len(group.rollouts), group.running_rollouts),
@@ -4323,6 +4351,7 @@ class GroupQueueManager:
                                 invested_trajectories=invested,
                                 finish_bucket=bucket,
                                 runtime_summary=runtime_summary,
+                                completed_trajectories=completed_in_group,
                             )
                         )
                     gpu_invested = min(
@@ -5011,7 +5040,8 @@ class GroupQueueManager:
             0, int(self.latest_kv_feedback.get("queued_requests", 0))
         )
         runnable = max(
-            int(supply.get("inference_ready_trajectories", 0)),
+            int(supply.get("inference_ready_trajectories", 0))
+            + int(supply.get("tool_waiting_trajectories", 0)),
             running_requests + queued_requests,
         )
         worker_floor_groups = math.ceil(
@@ -5202,6 +5232,9 @@ class GroupQueueManager:
             ),
             inference_ready_trajectories=int(
                 supply.get("inference_ready_trajectories", 0)
+            ),
+            tool_waiting_trajectories=int(
+                supply.get("tool_waiting_trajectories", 0)
             ),
         )
         timing = self.get_runtime_reconcile_timing()
@@ -5497,6 +5530,9 @@ class GroupQueueManager:
             ),
             inference_ready_trajectories=int(
                 supply.get("inference_ready_trajectories", 0)
+            ),
+            tool_waiting_trajectories=int(
+                supply.get("tool_waiting_trajectories", 0)
             ),
         )
         plan = self._profile_control_call(

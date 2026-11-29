@@ -205,6 +205,30 @@ async def populate_request_cached_tokens(
     )
 
 
+def _waiting_request_priority(request: Any) -> int:
+    """Extract integer scheduling priority attached to a vLLM 0.8.4 V1 Request."""
+    direct = getattr(request, "priority", None)
+    if direct is not None and int(direct) != 0:
+        return int(direct)
+    sampling_params = getattr(request, "sampling_params", None)
+    extra_args = getattr(sampling_params, "extra_args", None)
+    if isinstance(extra_args, dict) and "_roll_priority" in extra_args:
+        return int(extra_args["_roll_priority"])
+    return 0
+
+
+def reorder_waiting_queue_by_priority(scheduler: Any) -> None:
+    """Stable-sort vLLM 0.8.4 V1 waiting queue by request priority (smaller first)."""
+    waiting = getattr(scheduler, "waiting", None)
+    if waiting is None or len(waiting) <= 1:
+        return
+    if not any(_waiting_request_priority(req) != 0 for req in waiting):
+        return
+    ordered = sorted(waiting, key=_waiting_request_priority)
+    waiting.clear()
+    waiting.extend(ordered)
+
+
 def install_request_kv_metrics_patch() -> None:
     """Install the vLLM 0.8.4 V1 measurement hooks once per process."""
     if getattr(Scheduler.schedule, _PATCH_MARKER, False):
@@ -215,6 +239,7 @@ def install_request_kv_metrics_patch() -> None:
     original_engine_step = EngineCore.step
 
     def schedule_with_request_kv_metrics(self, *args, **kwargs):
+        reorder_waiting_queue_by_priority(self)
         scheduler_output = original_schedule(self, *args, **kwargs)
         record_scheduled_request_cached_tokens(self, scheduler_output)
         return scheduler_output
