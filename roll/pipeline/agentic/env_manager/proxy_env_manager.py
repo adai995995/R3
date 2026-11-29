@@ -401,7 +401,15 @@ class ProxyEnvManager(BaseEnvManager):
 
         if parser.has_tool_call(text):
             try:
-                text, call_info_list = parser.parse_non_stream(text)
+                try:
+                    text, call_info_list = parser.parse_non_stream(text)
+                except Exception:
+                    sanitized = re.sub(
+                        r'\\(?![/\"\\bfnrt]|u[0-9a-fA-F]{4})',
+                        r'\\\\',
+                        text,
+                    )
+                    text, call_info_list = parser.parse_non_stream(sanitized)
                 tool_calls = []
                 for call_info in call_info_list:
                     tool_id = f"call_{uuid.uuid4().hex[:24]}"

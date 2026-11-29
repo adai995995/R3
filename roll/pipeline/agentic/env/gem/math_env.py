@@ -20,7 +20,7 @@ class MathEnv(GEMMathEnv):
     def __init__(
             self,
             dataset_name: Optional[str] = "",
-            split: Optional[str] = None,
+            split: Optional[str] = "train",
             dataset: Optional[Dataset] = None,
             question_key: str = "problem",
             answer_key: str = "answer",
@@ -33,6 +33,7 @@ class MathEnv(GEMMathEnv):
         self.question_key = question_key
         self.answer_key = answer_key
         self.mode = mode
+        split = split or "train"
 
         # Convert train/val mode to sample/traversal for GlobalDataset
         global_dataset_mode = "sample" if self.mode == "train" else "traversal"

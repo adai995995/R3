@@ -23,7 +23,7 @@ seed: 91
 rollout_seed: 91
 rollout_batch_size: 32
 val_batch_size: 16
-sequence_length: 32768
+sequence_length: 16384
 async_generation_ratio: 1
 trajectory_staleness_tolerance: 2
 max_outstanding_trajectories: 96
@@ -48,18 +48,18 @@ dynamic_admission_reserve_enabled: false
 actor_train:
   device_mapping: list(range(0,4))
   training_args:
-    per_device_train_batch_size: 1
-    gradient_accumulation_steps: 32
+    per_device_train_batch_size: 2
+    gradient_accumulation_steps: 8
   strategy_args:
     strategy_name: megatron_train
     strategy_config:
       tensor_model_parallel_size: 2
       pipeline_model_parallel_size: 1
       expert_model_parallel_size: 1
-      context_parallel_size: 2
+      context_parallel_size: 1
       sequence_parallel: true
       use_distributed_optimizer: true
-      recompute_granularity: full
+      recompute_granularity: selective
 
 actor_infer:
   device_mapping: list(range(4,8))

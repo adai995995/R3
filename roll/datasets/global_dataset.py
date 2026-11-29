@@ -16,10 +16,10 @@ class GlobalDataset:
     def __init__(self, dataset_name, split: str = "train", mode="sample", dataset_kwargs: Dict = None):
         self.mode = mode
         self.dataset_name = dataset_name
-        self.split = split
+        self.split = split or "train"
         self.dataset_kwargs = dataset_kwargs
         self.dataset: Optional[Dataset] = create_local_dataset(dataset_name=self.dataset_name,
-                                                               split=split,
+                                                               split=self.split,
                                                                dataset_kwargs=dataset_kwargs)
         self.filter_names = set()
         logger.info(f"dataset_name: {self.dataset_name} len: {len(self.dataset)}")
