@@ -48,8 +48,8 @@ dynamic_admission_reserve_enabled: false
 actor_train:
   device_mapping: list(range(0,4))
   training_args:
-    per_device_train_batch_size: 2
-    gradient_accumulation_steps: 8
+    per_device_train_batch_size: 1
+    gradient_accumulation_steps: 16
   strategy_args:
     strategy_name: megatron_train
     strategy_config:
@@ -59,7 +59,7 @@ actor_train:
       context_parallel_size: 1
       sequence_parallel: true
       use_distributed_optimizer: true
-      recompute_granularity: selective
+      recompute_granularity: full
 
 actor_infer:
   device_mapping: list(range(4,8))
