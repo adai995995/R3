@@ -14,9 +14,6 @@ def _router_components(config: Any) -> Dict[str, bool]:
     router_args = _get(config, "router_args", {})
     router_config = _get(router_args, "router_config", {})
     return {
-        "kv_post_update_rebuild": bool(
-            _get(router_config, "post_update_rebuild_enabled", False)
-        ),
         "kv_working_set_routing": bool(
             _get(router_config, "working_set_routing_enabled", False)
         ),

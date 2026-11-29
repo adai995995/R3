@@ -15,7 +15,6 @@ from roll.distributed.scheduler.rollout_scheduler import (
     compute_effective_rollout_utility,
     compute_stale_control_signal,
     finish_rate_bucket,
-    consume_utility_settle,
     CompletedLearnerUnitPool,
     GroupQueue,
     RolloutScheduler,
@@ -26,15 +25,11 @@ from roll.distributed.scheduler.rollout_scheduler import (
     ControlPlaneTrace,
     VersionRuntimeOutcome,
     compute_closed_loop_reserve,
-    compute_state_feedback_reserve,
     compute_reconcile_poll_interval,
     compute_reconcile_wait_threshold,
     compute_timely_ready_supply,
     probability_lower_bound,
     runtime_finish_rate_bucket,
-    compute_dynamic_reserve,
-    update_utility_hill_climb,
-    update_constrained_utility_hill_climb,
     update_bucketed_finish_ratios,
     predict_bucketed_finish_supply,
     build_version_runtime_plan,
@@ -356,8 +351,6 @@ def test_version_runtime_plan_unifies_admission_deadline_and_rebuild_cohort():
     assert plan.admission_deficit == 3.5
     assert plan.priority_deadline_version == 9
     assert plan.priority_candidate_groups == ("1:5", "2:4", "3:9")
-    assert plan.rebuild_candidate_groups == ("1:5", "2:4", "3:9")
-    assert plan.rebuild_target_trajectories == 4
     assert plan.revision == 0
     assert plan.admission_delta_trajectories == 0
     assert plan.plan_id == "version-7-revision-0"
@@ -420,7 +413,6 @@ def test_version_runtime_plan_boosts_only_feasible_completion_candidates():
         estimate.group_key
         for estimate in plan.priority_candidate_estimates
     ] == ["1:1", "1:2"]
-    assert plan.rebuild_candidate_groups == ("1:1", "1:2")
 
 
 def test_runtime_estimator_attributes_forecast_and_updates_from_outcome():
@@ -683,38 +675,6 @@ def test_record_policy_update_timing_accepts_serialized_trace_version():
     assert result["learner_compute_seconds"] == 5.0
 
 
-def test_version_runtime_plan_rebuilds_only_gpu_invested_working_set():
-    plan = build_version_runtime_plan(
-        version=7,
-        learner_demand=4,
-        safety_reserve=0,
-        expected_existing_supply=2,
-        outstanding_trajectories=8,
-        max_outstanding_trajectories=12,
-        admission_width=2,
-        group_size=2,
-        staleness_tolerance=2,
-        invested_candidate_groups=[
-            (1, 2, 2, 0, 2),
-            (3, 4, 1, 5, 2),
-        ],
-        gpu_invested_candidate_groups=[
-            (3, 4, 1, 5, 1),
-        ],
-        gpu_invested_candidate_trajectories=[
-            ("trajectory-9", 3, 4, 9, 1, 5),
-        ],
-        revision=2,
-    )
-
-    assert plan.priority_candidate_groups == ("1:2", "3:4")
-    assert plan.rebuild_candidate_groups == ("3:4",)
-    assert plan.rebuild_candidate_trajectories == ("trajectory-9",)
-    assert plan.rebuild_cohort_exact is True
-    assert plan.rebuild_target_trajectories == 1
-    assert plan.revision == 2
-
-
 def test_version_runtime_plan_carries_engine_feedback_into_decision_snapshot():
     plan = build_version_runtime_plan(
         version=8,
@@ -727,7 +687,6 @@ def test_version_runtime_plan_carries_engine_feedback_into_decision_snapshot():
         group_size=1,
         staleness_tolerance=2,
         invested_candidate_groups=[],
-        gpu_invested_candidate_trajectories=[],
         kv_feedback_requests=20,
         kv_feedback_hit_ratio=0.625,
         kv_feedback_resets=4,
@@ -738,7 +697,7 @@ def test_version_runtime_plan_carries_engine_feedback_into_decision_snapshot():
     assert plan.kv_feedback_resets == 4
 
 
-def test_version_runtime_plan_keeps_priority_and_kv_when_admission_is_disabled():
+def test_version_runtime_plan_keeps_priority_when_admission_is_disabled():
     plan = build_version_runtime_plan(
         version=5,
         learner_demand=4,
@@ -760,28 +719,6 @@ def test_version_runtime_plan_keeps_priority_and_kv_when_admission_is_disabled()
     assert plan.admission_budget == 0
     assert plan.admission_reason == "disabled"
     assert plan.priority_candidate_groups == ("2:3", "1:7")
-    assert plan.rebuild_candidate_groups == ("2:3", "1:7")
-
-
-def test_version_runtime_plan_keeps_kv_reconstruction_when_priority_is_disabled():
-    plan = build_version_runtime_plan(
-        version=5,
-        learner_demand=4,
-        safety_reserve=0,
-        expected_existing_supply=1,
-        outstanding_trajectories=4,
-        max_outstanding_trajectories=8,
-        admission_width=1,
-        group_size=1,
-        staleness_tolerance=1,
-        invested_candidate_groups=[(2, 3, 1, 4, 1)],
-        priority_enabled=False,
-    )
-
-    assert plan.priority_candidate_groups == ()
-    assert plan.priority_candidate_estimates == ()
-    assert plan.rebuild_candidate_groups == ("2:3",)
-    assert plan.rebuild_target_trajectories == 1
 
 
 def test_version_runtime_plan_explains_outstanding_capacity_limit():
@@ -988,25 +925,6 @@ def test_completed_rollout_record_recovers_tensor_progress():
     assert record["inference_tokens"] == 8
 
 
-def test_dynamic_reserve_increases_on_wait_and_decays_on_waste():
-    common = {
-        "reserve_min": 0,
-        "reserve_max": 8,
-        "additive_step": 2,
-        "multiplicative_decay": 0.5,
-        "warmup_versions": 2,
-        "wait_high": 2.0,
-        "stale_high": 0.25,
-        "prediction_error_margin": 1.0,
-    }
-
-    assert compute_dynamic_reserve(4, 1, 8.0, 0.0, 0.0, **common) == (4, 4)
-    assert compute_dynamic_reserve(4, 2, 8.0, 0.0, 0.0, **common) == (6, 1)
-    assert compute_dynamic_reserve(6, 3, 0.5, 1.0, 0.0, **common) == (2, 2)
-    assert compute_dynamic_reserve(4, 3, 0.5, 0.0, -2.0, **common) == (2, 3)
-    assert compute_dynamic_reserve(4, 3, 1.0, 0.0, 0.0, **common) == (4, 0)
-
-
 def test_closed_loop_reserve_separates_under_supply_from_forecast_error():
     common = {
         "reserve_min": 0,
@@ -1030,48 +948,6 @@ def test_closed_loop_reserve_separates_under_supply_from_forecast_error():
         4,
         0,
     )
-
-
-def test_state_feedback_reserve_distinguishes_supply_and_queue_pressure():
-    common = {
-        "reserve_min": 0,
-        "reserve_max": 8,
-        "additive_step": 1,
-        "warmup_versions": 0,
-        "starvation_high": 0.10,
-        "waste_high": 0.25,
-        "queue_high": 0.20,
-        "tool_wait_high": 0.50,
-        "learner_demand": 4,
-    }
-
-    assert compute_state_feedback_reserve(
-        3, 4, 0.30, 0.05, 0.05, 1, 0.20, **common
-    ) == (4, 1)
-    assert compute_state_feedback_reserve(
-        3, 4, 0.30, 0.05, 0.30, 1, 0.20, **common
-    ) == (3, 7)
-    assert compute_state_feedback_reserve(
-        3, 4, 0.30, 0.40, 0.05, 1, 0.20, **common
-    ) == (4, 11)
-    assert compute_state_feedback_reserve(
-        3, 4, 0.30, 0.40, 0.05, 4, 0.20, **common
-    ) == (4, 11)
-    assert compute_state_feedback_reserve(
-        3, 4, 0.30, 0.40, 0.30, 1, 0.20, **common
-    ) == (3, 7)
-    assert compute_state_feedback_reserve(
-        8, 4, 0.30, 0.40, 0.05, 0, 0.20, **{**common, "reserve_max": 32}
-    ) == (9, 11)
-    assert compute_state_feedback_reserve(
-        3, 4, 0.30, 0.05, 0.05, 1, 0.80, **common
-    ) == (4, 9)
-    assert compute_state_feedback_reserve(
-        3, 4, 0.01, 0.40, 0.05, 4, 0.20, **common
-    ) == (2, 2)
-    assert compute_state_feedback_reserve(
-        3, 4, 0.01, 0.05, 0.30, 4, 0.20, **common
-    ) == (2, 10)
 
 
 def test_reconcile_wait_threshold_tracks_state_feedback_target():
@@ -1110,35 +986,6 @@ def test_runtime_summary_counts_running_inference_and_environment_service():
 
     assert summary["inference_ready"] == 1
     assert summary["tool_waiting"] == 1
-
-
-def test_dynamic_reserve_trace_converges_into_deadband():
-    common = {
-        "reserve_min": 0,
-        "reserve_max": 8,
-        "additive_step": 2,
-        "multiplicative_decay": 0.5,
-        "warmup_versions": 0,
-        "wait_high": 2.0,
-        "stale_high": 0.25,
-        "prediction_error_margin": 1.0,
-    }
-    trace = [
-        (8.0, 0.0, 0.0),
-        (4.0, 0.0, 0.0),
-        (0.5, 1.0, -2.0),
-        (1.0, 0.0, 0.0),
-        (1.0, 0.0, 0.0),
-    ]
-    reserve = 0
-    observed = []
-    for version, (wait, stale, error) in enumerate(trace):
-        reserve, _ = compute_dynamic_reserve(
-            reserve, version, wait, stale, error, **common
-        )
-        observed.append(reserve)
-
-    assert observed == [2, 4, 2, 2, 2]
 
 
 def test_dynamic_reserve_hysteresis_requires_confirmation_and_cools_down():
@@ -1184,66 +1031,6 @@ def test_effective_rollout_utility_allows_idle_but_penalizes_stale_work():
     assert stale_rate == 100.0
     assert compute_efficiency == pytest.approx(1000 / 1300)
     assert utility == pytest.approx(50 * 1000 / 1300)
-
-
-def test_utility_hill_climb_reverses_one_step_after_regression():
-    first = update_utility_hill_climb(
-        reserve=4,
-        direction=1,
-        utility=100.0,
-        previous_utility=None,
-        reserve_min=0,
-        reserve_max=8,
-        additive_step=2,
-        improvement_margin=0.05,
-    )
-    regressed = update_utility_hill_climb(
-        reserve=first[0],
-        direction=first[1],
-        utility=80.0,
-        previous_utility=100.0,
-        reserve_min=0,
-        reserve_max=8,
-        additive_step=2,
-        improvement_margin=0.05,
-    )
-
-    assert first == (6, 1, 7)
-    assert regressed == (4, -1, 9)
-
-
-def test_constrained_utility_controller_reduces_reserve_below_efficiency_floor():
-    updated = update_constrained_utility_hill_climb(
-        reserve=6,
-        direction=1,
-        utility=120.0,
-        previous_utility=100.0,
-        compute_efficiency=0.80,
-        min_compute_efficiency=0.95,
-        reserve_min=0,
-        reserve_max=8,
-        additive_step=2,
-        improvement_margin=0.05,
-    )
-
-    assert updated == (4, -1, 11)
-
-
-def test_constrained_utility_controller_optimizes_after_efficiency_guard_passes():
-    updated = update_constrained_utility_hill_climb(
-        reserve=4,
-        direction=1,
-        utility=110.0,
-        previous_utility=100.0,
-        compute_efficiency=0.98,
-        min_compute_efficiency=0.95,
-        reserve_min=0,
-        reserve_max=8,
-        additive_step=2,
-        improvement_margin=0.05,
-    )
-
-    assert updated == (6, 1, 8)
 
 
 def test_progress_floor_only_admits_minimum_bounded_supply():
@@ -1514,11 +1301,6 @@ def test_trainable_frontier_uses_group_size_order_statistic():
         "gpu_invested_candidates": 0,
     }
 
-
-def test_utility_settle_excludes_transition_observations():
-    assert consume_utility_settle(2) == (False, 1)
-    assert consume_utility_settle(1) == (False, 0)
-    assert consume_utility_settle(0) == (True, 0)
 
 class MockGroupFilter(GroupFilter):
     def filter(self, group_id: int, episode_id: int, group: list[DataProto]):

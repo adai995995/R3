@@ -793,9 +793,6 @@ class PPOConfig(BaseConfig):
     )
     dynamic_admission_reserve_controller: Literal[
         "closed_loop_aimd",
-        "state_feedback",
-        "threshold_aimd",
-        "utility_hill_climb",
         "latency_hill_climb",
     ] = field(
         default="closed_loop_aimd",
@@ -803,10 +800,9 @@ class PPOConfig(BaseConfig):
             "help": (
                 "Feedback controller used to tune version-adaptive reserve. "
                 "closed_loop_aimd separates estimator residuals from measured "
-                "learner under-supply and expired-work overload. state_feedback "
-                "jointly considers starvation, expiration, vLLM queue pressure, "
-                "and pool readiness. latency_hill_climb minimizes end-to-end "
-                "policy-update interval and uses waste only as a tie-breaker."
+                "learner under-supply and expired-work overload. "
+                "latency_hill_climb minimizes end-to-end policy-update interval "
+                "and uses waste only as a tie-breaker."
             )
         },
     )

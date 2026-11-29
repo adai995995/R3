@@ -26,7 +26,6 @@ def test_same_trace_drives_both_policies_without_mutation():
             max_outstanding=20,
             safety_reserve=4,
             workers=2,
-            rebuild_budget=4,
         ),
     )
 
@@ -57,45 +56,12 @@ def test_version_priority_salvages_invested_long_trajectories():
         max_outstanding=24,
         safety_reserve=6,
         workers=2,
-        rebuild_budget=4,
     )
     fixed = run_testbed(trace, config, "fixed_fifo")["metrics"]
     unified = run_testbed(trace, config, "unified")["metrics"]
 
     assert unified["stale_inference_tokens"] <= fixed["stale_inference_tokens"]
     assert unified["consumed_trajectories"] >= fixed["consumed_trajectories"]
-
-
-def test_working_set_rebuild_produces_cache_reuse():
-    trace = [
-        TraceTrajectory(
-            trajectory_id=f"trajectory-{index}",
-            total_actions=5,
-            prefix_id=index % 2,
-            prefix_tokens=1024,
-            tokens_per_action=128,
-            response_tokens_per_action=64,
-        )
-        for index in range(96)
-    ]
-    result = run_testbed(
-        trace,
-        RuntimeTestbedConfig(
-            versions=10,
-            learner_demand=4,
-            service_actions_per_version=12,
-            staleness_tolerance=2,
-            max_outstanding=20,
-            safety_reserve=4,
-            workers=2,
-            rebuild_budget=4,
-        ),
-        "unified",
-    )["metrics"]
-
-    assert result["rebuild_requests"] > 0
-    assert result["saved_prefill_tokens"] > 0
-    assert result["prefill_saved_ratio"] > 0
 
 
 def test_phase_trace_injects_tool_slowdown_and_learner_demand_change():

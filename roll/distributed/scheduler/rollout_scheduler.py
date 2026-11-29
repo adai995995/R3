@@ -30,38 +30,6 @@ from roll.utils.telemetry import (
 logger = get_logger()
 
 
-def compute_dynamic_reserve(
-    reserve: int,
-    version: int,
-    learner_wait_ewma: float,
-    stale_ewma: float,
-    prediction_error_ewma: float,
-    *,
-    reserve_min: int,
-    reserve_max: int,
-    additive_step: int,
-    multiplicative_decay: float,
-    warmup_versions: int,
-    wait_high: float,
-    stale_high: float,
-    prediction_error_margin: float,
-) -> Tuple[int, int]:
-    """Return the next reserve and a numeric reason code for metrics."""
-    if version < warmup_versions:
-        return reserve, 4  # warmup
-
-    step = max(1, additive_step)
-    if stale_ewma > stale_high:
-        decayed = math.floor((reserve * multiplicative_decay) / step) * step
-        return max(reserve_min, decayed), 2  # stale pressure
-    if prediction_error_ewma < -prediction_error_margin:
-        decayed = math.floor((reserve * multiplicative_decay) / step) * step
-        return max(reserve_min, decayed), 3  # supply over-prediction
-    if learner_wait_ewma > wait_high:
-        return min(reserve_max, reserve + step), 1  # learner starvation
-    return reserve, 0  # deadband hold
-
-
 def compute_closed_loop_reserve(
     reserve: int,
     version: int,
@@ -117,64 +85,6 @@ DYNAMIC_RESERVE_REASON_NAMES = {
     19: "latency_deadband_probe",
     20: "latency_observation_missing",
 }
-
-
-def compute_state_feedback_reserve(
-    reserve: int,
-    version: int,
-    starvation_fraction: float,
-    waste_fraction: float,
-    queue_pressure: float,
-    inference_ready: int,
-    tool_wait_fraction: float,
-    learner_demand: int,
-    *,
-    reserve_min: int,
-    reserve_max: int,
-    additive_step: int,
-    warmup_versions: int,
-    starvation_high: float,
-    waste_high: float,
-    queue_high: float,
-    tool_wait_high: float,
-) -> Tuple[int, int]:
-    """Choose a reserve direction from starvation and overload together.
-
-    The controller changes only admission supply.  When learner starvation is
-    accompanied by a busy inference queue, adding work cannot resolve the
-    bottleneck, so the decision is held for the scheduler instead. Otherwise,
-    measured learner wait is direct evidence of insufficient timely supply and
-    takes precedence over expiration waste. Inference-ready trajectories are
-    not learner-ready samples and therefore must not suppress admission.
-    """
-    if version < warmup_versions:
-        return reserve, 4
-
-    step = max(1, int(additive_step))
-    starvation = max(0.0, float(starvation_fraction))
-    waste = max(0.0, float(waste_fraction))
-    queue = max(0.0, float(queue_pressure))
-    tool_wait = max(0.0, float(tool_wait_fraction))
-    wait_high = starvation > max(0.0, float(starvation_high))
-    wait_low = starvation <= max(0.0, float(starvation_high)) * 0.5
-    waste_is_high = waste > max(0.0, float(waste_high))
-    queue_is_high = queue > max(0.0, float(queue_high))
-
-    if wait_high and queue_is_high:
-        return reserve, 7
-    if wait_high:
-        if tool_wait > max(0.0, float(tool_wait_high)):
-            reason = 9
-        elif waste_is_high:
-            reason = 11
-        else:
-            reason = 1
-        return min(reserve_max, reserve + step), reason
-    if wait_low and waste_is_high:
-        return max(reserve_min, reserve - step), 2
-    if wait_low and queue_is_high:
-        return max(reserve_min, reserve - step), 10
-    return reserve, 0
 
 
 def compute_reconcile_wait_threshold(
@@ -301,68 +211,6 @@ def compute_stale_control_signal(
         else 0.0
     )
     return token_fraction, trajectory_fraction
-
-
-def update_utility_hill_climb(
-    reserve: int,
-    direction: int,
-    utility: float,
-    previous_utility: Optional[float],
-    *,
-    reserve_min: int,
-    reserve_max: int,
-    additive_step: int,
-    improvement_margin: float,
-) -> Tuple[int, int, int]:
-    """Move one reserve step using windowed perturb-and-observe feedback."""
-    direction = 1 if direction >= 0 else -1
-    if previous_utility is None:
-        reason = 7  # establish baseline, then probe
-    else:
-        relative_delta = (utility - previous_utility) / max(abs(previous_utility), 1e-6)
-        if relative_delta < -max(0.0, improvement_margin):
-            direction *= -1
-            reason = 9  # utility regressed, reverse
-        elif relative_delta > max(0.0, improvement_margin):
-            reason = 8  # utility improved, continue
-        else:
-            reason = 10  # utility deadband, continue bounded probe
-
-    step = max(1, additive_step)
-    candidate = reserve + direction * step
-    if candidate < reserve_min or candidate > reserve_max:
-        direction *= -1
-        candidate = reserve + direction * step
-    return min(reserve_max, max(reserve_min, candidate)), direction, reason
-
-
-def update_constrained_utility_hill_climb(
-    reserve: int,
-    direction: int,
-    utility: float,
-    previous_utility: Optional[float],
-    compute_efficiency: float,
-    *,
-    min_compute_efficiency: float,
-    reserve_min: int,
-    reserve_max: int,
-    additive_step: int,
-    improvement_margin: float,
-) -> Tuple[int, int, int]:
-    """Optimize useful throughput while treating compute efficiency as a hard constraint."""
-    if compute_efficiency < min_compute_efficiency:
-        step = max(1, additive_step)
-        return max(reserve_min, reserve - step), -1, 11
-    return update_utility_hill_climb(
-        reserve,
-        direction,
-        utility,
-        previous_utility,
-        reserve_min=reserve_min,
-        reserve_max=reserve_max,
-        additive_step=additive_step,
-        improvement_margin=improvement_margin,
-    )
 
 
 def update_latency_hill_climb(
@@ -1514,13 +1362,6 @@ class VersionRuntimeState:
     admission_enabled: bool = True
     priority_enabled: bool = True
     revision: int = 0
-    gpu_invested_candidate_groups: Optional[
-        Tuple[Tuple[int, int, int, int, int], ...]
-    ] = None
-    gpu_invested_candidate_trajectories: Tuple[
-        Tuple[str, int, int, int, int, int], ...
-    ] = ()
-    exact_rebuild_cohort: bool = False
     kv_feedback_requests: int = 0
     kv_feedback_hit_ratio: float = 0.0
     kv_feedback_resets: int = 0
@@ -1565,16 +1406,6 @@ class TrajectorySchedulingDecision:
     deadline_version: int
     candidate_groups: Tuple[str, ...]
     candidate_estimates: Tuple[RuntimeCandidateEstimate, ...]
-
-
-@dataclass(frozen=True)
-class KVReconstructionDecision:
-    """Post-refresh working-set reconstruction output only."""
-
-    candidate_groups: Tuple[str, ...]
-    candidate_trajectories: Tuple[str, ...]
-    cohort_exact: bool
-    target_trajectories: int
 
 
 def _runtime_candidate_order(
@@ -1740,101 +1571,6 @@ class CriticalPathTrajectoryScheduler:
         )
 
 
-class PostRefreshKVReconstructionController:
-    """Choose the bounded survivor working set to reconstruct."""
-
-    def decide(
-        self, state: VersionRuntimeState
-    ) -> KVReconstructionDecision:
-        estimate_by_group = {
-            estimate.group_key: estimate
-            for estimate in state.candidate_estimates
-        }
-        priority_order = sorted(
-            state.invested_candidate_groups,
-            key=lambda item: _runtime_candidate_order(
-                item, estimate_by_group
-            ),
-        )
-        rank = {
-            f"{int(group_id)}:{int(episode_id)}": index
-            for index, (group_id, episode_id, _, _, _) in enumerate(
-                priority_order
-            )
-        }
-        rebuild_groups = sorted(
-            (
-                state.invested_candidate_groups
-                if state.gpu_invested_candidate_groups is None
-                else state.gpu_invested_candidate_groups
-            ),
-            key=lambda item: _runtime_candidate_order(
-                item, estimate_by_group
-            ),
-        )
-        feasible_groups = tuple(
-            f"{int(group_id)}:{int(episode_id)}"
-            for group_id, episode_id, _, _, _ in rebuild_groups
-            if (
-                f"{int(group_id)}:{int(episode_id)}"
-                not in estimate_by_group
-                or estimate_by_group[
-                    f"{int(group_id)}:{int(episode_id)}"
-                ].feasible
-            )
-        )
-        feasible_group_set = set(feasible_groups)
-        ordered_trajectories = sorted(
-            state.gpu_invested_candidate_trajectories,
-            key=lambda item: (
-                rank.get(
-                    f"{int(item[1])}:{int(item[2])}", len(rank)
-                ),
-                -int(item[4]),
-                -int(item[5]),
-                int(item[1]),
-                int(item[2]),
-                int(item[3]),
-                str(item[0]),
-            ),
-        )
-        candidate_trajectories = tuple(
-            str(trajectory_id)
-            for trajectory_id, group_id, episode_id, _, _, _ in (
-                ordered_trajectories
-            )
-            if f"{int(group_id)}:{int(episode_id)}"
-            in feasible_group_set
-        )
-        if candidate_trajectories:
-            feasible_groups = tuple(
-                dict.fromkeys(
-                    f"{int(group_id)}:{int(episode_id)}"
-                    for trajectory_id, group_id, episode_id, _, _, _ in (
-                        ordered_trajectories
-                    )
-                    if str(trajectory_id) in candidate_trajectories
-                )
-            )
-            feasible_group_set = set(feasible_groups)
-        target = (
-            len(candidate_trajectories)
-            if state.exact_rebuild_cohort
-            else sum(
-                max(0, int(invested))
-                for group_id, episode_id, _, _, invested in rebuild_groups
-                if f"{int(group_id)}:{int(episode_id)}"
-                in feasible_group_set
-            )
-        )
-        return KVReconstructionDecision(
-            candidate_groups=feasible_groups,
-            candidate_trajectories=candidate_trajectories,
-            cohort_exact=bool(state.exact_rebuild_cohort),
-            target_trajectories=target,
-        )
-
-
 @dataclass(frozen=True)
 class VersionRuntimePlan:
     """One policy-version decision shared by admission and inference routing."""
@@ -1854,10 +1590,6 @@ class VersionRuntimePlan:
     priority_enabled: bool
     priority_deadline_version: int
     priority_candidate_groups: Tuple[str, ...]
-    rebuild_candidate_groups: Tuple[str, ...]
-    rebuild_candidate_trajectories: Tuple[str, ...]
-    rebuild_cohort_exact: bool
-    rebuild_target_trajectories: int
     kv_feedback_requests: int = 0
     kv_feedback_hit_ratio: float = 0.0
     kv_feedback_resets: int = 0
@@ -1900,12 +1632,6 @@ class VersionRuntimePlan:
             "priority_enabled": self.priority_enabled,
             "priority_deadline_version": self.priority_deadline_version,
             "priority_candidate_groups": list(self.priority_candidate_groups),
-            "rebuild_candidate_groups": list(self.rebuild_candidate_groups),
-            "rebuild_candidate_trajectories": list(
-                self.rebuild_candidate_trajectories
-            ),
-            "rebuild_cohort_exact": self.rebuild_cohort_exact,
-            "rebuild_target_trajectories": self.rebuild_target_trajectories,
             "kv_feedback_requests": self.kv_feedback_requests,
             "kv_feedback_hit_ratio": self.kv_feedback_hit_ratio,
             "kv_feedback_resets": self.kv_feedback_resets,
@@ -1939,14 +1665,11 @@ class VersionRuntimePlan:
 
 
 class VersionAwareRuntimeController:
-    """Compose three independent module decisions into one control snapshot."""
+    """Compose admission and scheduling decisions into one control snapshot."""
 
     def __init__(self):
         self.admission = FeedbackDrivenAdmissionController()
         self.scheduling = CriticalPathTrajectoryScheduler()
-        self.kv_reconstruction = (
-            PostRefreshKVReconstructionController()
-        )
 
     def decide(
         self,
@@ -2076,7 +1799,6 @@ class VersionAwareRuntimeController:
     def _decide_boundary(self, state: VersionRuntimeState) -> VersionRuntimePlan:
         admission = self.admission.decide(state)
         scheduling = self.scheduling.decide(state)
-        kv_reconstruction = self.kv_reconstruction.decide(state)
 
         return VersionRuntimePlan(
             version=int(state.version),
@@ -2100,14 +1822,6 @@ class VersionAwareRuntimeController:
             priority_enabled=scheduling.enabled,
             priority_deadline_version=scheduling.deadline_version,
             priority_candidate_groups=scheduling.candidate_groups,
-            rebuild_candidate_groups=kv_reconstruction.candidate_groups,
-            rebuild_candidate_trajectories=(
-                kv_reconstruction.candidate_trajectories
-            ),
-            rebuild_cohort_exact=kv_reconstruction.cohort_exact,
-            rebuild_target_trajectories=(
-                kv_reconstruction.target_trajectories
-            ),
             kv_feedback_requests=max(0, int(state.kv_feedback_requests)),
             kv_feedback_hit_ratio=min(
                 1.0, max(0.0, float(state.kv_feedback_hit_ratio))
@@ -2163,12 +1877,6 @@ def build_version_runtime_plan(
     admission_enabled: bool = True,
     priority_enabled: bool = True,
     revision: int = 0,
-    gpu_invested_candidate_groups: Optional[
-        List[Tuple[int, int, int, int, int]]
-    ] = None,
-    gpu_invested_candidate_trajectories: Optional[
-        List[Tuple[str, int, int, int, int, int]]
-    ] = None,
     kv_feedback_requests: int = 0,
     kv_feedback_hit_ratio: float = 0.0,
     kv_feedback_resets: int = 0,
@@ -2202,15 +1910,6 @@ def build_version_runtime_plan(
         admission_enabled=admission_enabled,
         priority_enabled=priority_enabled,
         revision=revision,
-        gpu_invested_candidate_groups=(
-            None
-            if gpu_invested_candidate_groups is None
-            else tuple(gpu_invested_candidate_groups)
-        ),
-        gpu_invested_candidate_trajectories=tuple(
-            gpu_invested_candidate_trajectories or ()
-        ),
-        exact_rebuild_cohort=gpu_invested_candidate_trajectories is not None,
         kv_feedback_requests=kv_feedback_requests,
         kv_feedback_hit_ratio=kv_feedback_hit_ratio,
         kv_feedback_resets=kv_feedback_resets,
@@ -2563,13 +2262,6 @@ def build_learner_wait_record(
             time.time() if recorded_at_unix is None else float(recorded_at_unix)
         ),
     }
-
-
-def consume_utility_settle(settle_remaining: int) -> Tuple[bool, int]:
-    """Return whether to record this observation and the next settle counter."""
-    if settle_remaining > 0:
-        return False, settle_remaining - 1
-    return True, 0
 
 
 class EnvActivityMonitor:
@@ -3758,39 +3450,6 @@ class GroupQueue:
             ),
         }
 
-    def gpu_invested_trajectory_candidates(
-        self, group: GroupData
-    ) -> List[Tuple[str, int, int]]:
-        """Return unfinished trajectory identities that already used inference work."""
-        completed_env_ids = {
-            int(self._first_non_tensor_value(rollout, "env_ids", -1))
-            for rollout in group.rollouts
-            if rollout is not None
-        }
-        candidates: Dict[int, Tuple[str, int, int]] = {}
-        for (episode_id, env_id), progress in self.progress_snapshots.items():
-            if episode_id != group.episode_id or int(env_id) in completed_env_ids:
-                continue
-            if bool(progress.get("completed", False)):
-                continue
-            if not (
-                int(progress.get("inference_calls", 0)) > 0
-                or int(progress.get("current_context_tokens", 0)) > 0
-                or int(progress.get("inference_tokens", 0)) > 0
-            ):
-                continue
-            trajectory_id = str(
-                progress.get(
-                    "trajectory_id",
-                    f"{self.group_id}:{group.episode_id}:{int(env_id)}",
-                )
-            )
-            actions = max(0, int(progress.get("actions_completed", 0)))
-            existing = candidates.get(int(env_id))
-            if existing is None or actions > existing[1]:
-                candidates[int(env_id)] = (trajectory_id, actions, int(env_id))
-        return list(candidates.values())
-
     def outstanding_snapshot(self, observed_step: Optional[int] = None) -> Dict[str, Any]:
         step = self.current_step if observed_step is None else observed_step
         snapshot = {
@@ -4594,12 +4253,6 @@ class GroupQueueManager:
         unfinished_groups = set()
         unfinished_group_buckets: Dict[Tuple[int, int], str] = {}
         invested_candidate_groups: List[Tuple[int, int, int, int, int]] = []
-        gpu_invested_candidate_groups: List[
-            Tuple[int, int, int, int, int]
-        ] = []
-        gpu_invested_candidate_trajectories: List[
-            Tuple[str, int, int, int, int, int]
-        ] = []
         candidate_estimates: List[RuntimeCandidateEstimate] = []
         unfinished_bucket_counts: Dict[str, int] = {}
         unfinished_progress_observed_candidates = 0
@@ -4677,29 +4330,6 @@ class GroupQueueManager:
                         int(progress["gpu_invested_candidates"]),
                     )
                     gpu_invested_inflight += gpu_invested
-                    if gpu_invested > 0:
-                        gpu_invested_candidate_groups.append(
-                            (
-                                group_id,
-                                episode_id,
-                                age,
-                                progress["mean_actions"],
-                                gpu_invested,
-                            )
-                        )
-                    for trajectory_id, actions, env_id in (
-                        queue.gpu_invested_trajectory_candidates(group)
-                    ):
-                        gpu_invested_candidate_trajectories.append(
-                            (
-                                trajectory_id,
-                                group_id,
-                                episode_id,
-                                env_id,
-                                age,
-                                actions,
-                            )
-                        )
                     reserved_unstarted += self.group_size - invested
                 if age >= near_expiry_age:
                     near_expiry += self.group_size
@@ -4737,10 +4367,6 @@ class GroupQueueManager:
             "unfinished_groups": unfinished_groups,
             "unfinished_group_buckets": unfinished_group_buckets,
             "invested_candidate_groups": invested_candidate_groups,
-            "gpu_invested_candidate_groups": gpu_invested_candidate_groups,
-            "gpu_invested_candidate_trajectories": (
-                gpu_invested_candidate_trajectories
-            ),
             "candidate_estimates": candidate_estimates,
             "unfinished_bucket_counts": unfinished_bucket_counts,
             "unfinished_progress_observed_candidates": unfinished_progress_observed_candidates,
@@ -4976,9 +4602,6 @@ class GroupQueueManager:
             self.dynamic_reserve_update_reason = 5
             self.dynamic_shadow_update_reason = 5
             return
-        if self.dynamic_reserve_controller == "utility_hill_climb":
-            self._update_utility_reserve(version)
-            return
         if self.dynamic_reserve_controller == "latency_hill_climb":
             self._update_latency_reserve(version)
             return
@@ -4986,90 +4609,19 @@ class GroupQueueManager:
         previous = (
             self.dynamic_shadow_reserve if shadow_mode else self.adaptive_reserve
         )
-        if self.dynamic_reserve_controller == "state_feedback":
-            # Admission is on the learner's critical path.  Act on the latest
-            # completed update instead of a lagging EWMA that can keep growing
-            # reserve for several versions after starvation has disappeared.
-            # EWMAs remain available as diagnostics and for other controllers.
-            latest = self.version_runtime_last_outcome
-            candidate, candidate_reason = compute_state_feedback_reserve(
-                previous,
-                version,
-                (
-                    latest.starvation_fraction
-                    if latest is not None
-                    else self.version_runtime_starvation_ewma or 0.0
-                ),
-                (
-                    latest.waste_fraction
-                    if latest is not None
-                    else self.version_runtime_waste_ewma or 0.0
-                ),
-                (
-                    latest.queue_pressure
-                    if latest is not None
-                    else self.version_runtime_queue_pressure_ewma or 0.0
-                ),
-                (
-                    latest.inference_ready_trajectories
-                    if latest is not None
-                    else self.version_runtime_inference_ready
-                ),
-                (
-                    latest.tool_wait_fraction
-                    if latest is not None
-                    else self.version_runtime_tool_wait_fraction_ewma or 0.0
-                ),
-                self.rollout_batch_size,
-                reserve_min=self.dynamic_reserve_min,
-                reserve_max=self.dynamic_reserve_max,
-                additive_step=self.dynamic_reserve_additive_step,
-                warmup_versions=self.dynamic_reserve_warmup_versions,
-                starvation_high=self.dynamic_starvation_high,
-                waste_high=self.dynamic_reserve_stale_high,
-                queue_high=self.dynamic_queue_high,
-                tool_wait_high=self.dynamic_tool_wait_high,
-            )
-        elif self.dynamic_reserve_controller == "closed_loop_aimd":
-            candidate, candidate_reason = compute_closed_loop_reserve(
-                previous,
-                version,
-                self.version_runtime_undersupply_ewma or 0.0,
-                self.version_runtime_overload_ewma or 0.0,
-                reserve_min=self.dynamic_reserve_min,
-                reserve_max=self.dynamic_reserve_max,
-                additive_step=self.dynamic_reserve_additive_step,
-                multiplicative_decay=self.dynamic_reserve_decay,
-                warmup_versions=self.dynamic_reserve_warmup_versions,
-                wait_high=self.dynamic_reserve_wait_high,
-                overload_high=self.dynamic_reserve_stale_high,
-            )
-        else:
-            candidate, candidate_reason = compute_dynamic_reserve(
-                previous,
-                version,
-                self.dynamic_learner_wait_ewma or 0.0,
-                self.dynamic_stale_ewma or 0.0,
-                self.dynamic_prediction_error_ewma or 0.0,
-                reserve_min=self.dynamic_reserve_min,
-                reserve_max=self.dynamic_reserve_max,
-                additive_step=self.dynamic_reserve_additive_step,
-                multiplicative_decay=self.dynamic_reserve_decay,
-                warmup_versions=self.dynamic_reserve_warmup_versions,
-                wait_high=self.dynamic_reserve_wait_high,
-                stale_high=self.dynamic_reserve_stale_high,
-                prediction_error_margin=(
-                    self.dynamic_reserve_prediction_error_margin
-                ),
-            )
-        if (
-            self.dynamic_reserve_controller == "state_feedback"
-            and candidate < previous
-            and latest is not None
-            and latest.projected_next_batch_supply < self.rollout_batch_size
-        ):
-            candidate = previous
-            candidate_reason = 12
+        candidate, candidate_reason = compute_closed_loop_reserve(
+            previous,
+            version,
+            self.version_runtime_undersupply_ewma or 0.0,
+            self.version_runtime_overload_ewma or 0.0,
+            reserve_min=self.dynamic_reserve_min,
+            reserve_max=self.dynamic_reserve_max,
+            additive_step=self.dynamic_reserve_additive_step,
+            multiplicative_decay=self.dynamic_reserve_decay,
+            warmup_versions=self.dynamic_reserve_warmup_versions,
+            wait_high=self.dynamic_reserve_wait_high,
+            overload_high=self.dynamic_reserve_stale_high,
+        )
         pending_direction = (
             self.dynamic_shadow_pending_direction
             if shadow_mode
@@ -5258,63 +4810,6 @@ class GroupQueueManager:
             self.dynamic_reserve_decrease_total += 1
         else:
             self.dynamic_reserve_hold_total += 1
-
-    def _update_utility_reserve(self, version: int):
-        previous = self.adaptive_reserve
-        if version < self.dynamic_reserve_warmup_versions:
-            self.dynamic_utility_window_sum = 0.0
-            self.dynamic_utility_window_count = 0
-            self._reset_utility_window_totals()
-            self.dynamic_reserve_update_reason = 4
-            self.dynamic_reserve_hold_total += 1
-            return
-        if self.dynamic_utility_window_count < self.dynamic_utility_window_versions:
-            self.dynamic_reserve_update_reason = 6
-            self.dynamic_reserve_hold_total += 1
-            return
-
-        window_utility, _, _, window_efficiency = compute_effective_rollout_utility(
-            self.dynamic_utility_window_response_tokens,
-            self.dynamic_utility_window_consumed_tokens,
-            self.dynamic_utility_window_stale_tokens,
-            self.dynamic_utility_window_seconds,
-            self.dynamic_utility_waste_weight,
-        )
-        updated, direction, reason = update_constrained_utility_hill_climb(
-            previous,
-            self.dynamic_utility_direction,
-            window_utility,
-            self.dynamic_utility_previous_window,
-            window_efficiency,
-            min_compute_efficiency=self.dynamic_utility_min_compute_efficiency,
-            reserve_min=self.dynamic_reserve_min,
-            reserve_max=self.dynamic_reserve_max,
-            additive_step=self.dynamic_reserve_additive_step,
-            improvement_margin=self.dynamic_utility_improvement_margin,
-        )
-        self.dynamic_utility_previous_window = window_utility
-        self.dynamic_utility_last_window = window_utility
-        self.dynamic_utility_last_window_efficiency = window_efficiency
-        self.dynamic_utility_window_sum = 0.0
-        self.dynamic_utility_window_count = 0
-        self._reset_utility_window_totals()
-        self.dynamic_utility_direction = direction
-        self.adaptive_reserve = updated
-        self.dynamic_reserve_update_reason = reason
-        if updated != previous:
-            self.dynamic_utility_settle_remaining = self.dynamic_utility_settle_versions
-        if updated > previous:
-            self.dynamic_reserve_increase_total += 1
-        elif updated < previous:
-            self.dynamic_reserve_decrease_total += 1
-        else:
-            self.dynamic_reserve_hold_total += 1
-
-    def _reset_utility_window_totals(self):
-        self.dynamic_utility_window_response_tokens = 0
-        self.dynamic_utility_window_consumed_tokens = 0
-        self.dynamic_utility_window_stale_tokens = 0
-        self.dynamic_utility_window_seconds = 0.0
 
     def _track_admitted_group(
         self,
@@ -5671,13 +5166,6 @@ class GroupQueueManager:
             invested_candidate_groups=tuple(
                 supply["invested_candidate_groups"]
             ),
-            gpu_invested_candidate_groups=tuple(
-                supply["gpu_invested_candidate_groups"]
-            ),
-            gpu_invested_candidate_trajectories=tuple(
-                supply["gpu_invested_candidate_trajectories"]
-            ),
-            exact_rebuild_cohort=True,
             admission_enabled=True,
             priority_enabled=self.scheduling_policy == "version_priority",
             revision=self.version_runtime_revision,
@@ -5908,10 +5396,7 @@ class GroupQueueManager:
     def get_runtime_reconcile_timing(self) -> Dict[str, float]:
         wait_seconds = self.version_runtime_reconcile_wait_seconds
         poll_seconds = self.version_runtime_reconcile_interval_seconds
-        if self.dynamic_reserve_controller in (
-            "state_feedback",
-            "latency_hill_climb",
-        ):
+        if self.dynamic_reserve_controller == "latency_hill_climb":
             wait_seconds = compute_reconcile_wait_threshold(
                 self.version_runtime_reconcile_wait_seconds,
                 self.runtime_estimator.policy_interval_seconds_ewma,
@@ -5976,13 +5461,6 @@ class GroupQueueManager:
             invested_candidate_groups=tuple(
                 supply["invested_candidate_groups"]
             ),
-            gpu_invested_candidate_groups=tuple(
-                supply["gpu_invested_candidate_groups"]
-            ),
-            gpu_invested_candidate_trajectories=tuple(
-                supply["gpu_invested_candidate_trajectories"]
-            ),
-            exact_rebuild_cohort=True,
             admission_enabled=admission_enabled,
             priority_enabled=self.scheduling_policy == "version_priority",
             revision=self.version_runtime_revision,
@@ -6277,9 +5755,7 @@ class GroupQueueManager:
             expired_tokens=expired_tokens,
             expired_tool_calls=int(waste_delta["expired_tool_calls"]),
             expired_tool_seconds=float(waste_delta["expired_tool_seconds"]),
-            reprefill_tokens=int(
-                request_metric_delta.get("router/rebuild_prefill_tokens", 0)
-            ),
+            reprefill_tokens=0,
             prefill_tokens=int(
                 request_metric_delta.get("vllm/request_prefill_tokens", 0)
             ),
@@ -6723,14 +6199,6 @@ class GroupQueueManager:
                 len(self.version_runtime_plan.priority_candidate_groups)
                 if self.version_runtime_plan is not None else 0
             ),
-            "scheduler/version_runtime_rebuild_candidates": (
-                len(self.version_runtime_plan.rebuild_candidate_groups)
-                if self.version_runtime_plan is not None else 0
-            ),
-            "scheduler/version_runtime_rebuild_target": (
-                self.version_runtime_plan.rebuild_target_trajectories
-                if self.version_runtime_plan is not None else 0
-            ),
             "scheduler/version_runtime_kv_feedback_requests": (
                 self.version_runtime_plan.kv_feedback_requests
                 if self.version_runtime_plan is not None else 0
@@ -7147,21 +6615,6 @@ class GroupQueueManager:
         self.dynamic_useful_token_rate = useful_rate
         self.dynamic_stale_token_rate = stale_rate
         self.dynamic_compute_efficiency = compute_efficiency
-        if self.dynamic_reserve_enabled and self.dynamic_reserve_controller == "utility_hill_climb":
-            should_record, self.dynamic_utility_settle_remaining = consume_utility_settle(
-                self.dynamic_utility_settle_remaining
-            )
-            if should_record:
-                self.dynamic_utility_window_sum += utility
-                self.dynamic_utility_window_count += 1
-                self.dynamic_utility_window_response_tokens += int(
-                    consumed_metrics["scheduler/consumed/valid_response_tokens"]
-                )
-                self.dynamic_utility_window_consumed_tokens += int(
-                    consumed_metrics["scheduler/consumed/valid_inference_tokens"]
-                )
-                self.dynamic_utility_window_stale_tokens += stale_tokens
-                self.dynamic_utility_window_seconds += observation_seconds
         filter_metrics["scheduler/dynamic_observation_seconds"] = observation_seconds
         filter_metrics["scheduler/dynamic_utility_sample"] = utility
         filter_metrics["scheduler/dynamic_useful_token_rate"] = useful_rate

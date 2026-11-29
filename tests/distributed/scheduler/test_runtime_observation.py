@@ -29,7 +29,6 @@ def _config(**overrides):
         "save_final_checkpoint": False,
         "router_args": {
             "router_config": {
-                "post_update_rebuild_enabled": True,
                 "working_set_routing_enabled": True,
                 "soft_locality_enabled": True,
             }
@@ -116,7 +115,6 @@ def test_lifetime_router_metrics_survive_interval_collection():
             "vllm/request_cached_prompt_tokens": 20,
             "vllm/request_prefill_tokens": 40,
             "vllm/request_kv_hit_ratio": 1 / 3,
-            "router/post_update_rebuild_request": 1,
             "router/scheduling_decisions": 1,
             "router/scheduling_wait_seconds": 0.4,
             "router/priority_queued_requests": 1,
@@ -142,8 +140,6 @@ def test_lifetime_router_metrics_survive_interval_collection():
     assert interval_summary["vllm/interval_kv_hit_ratio"] == pytest.approx(60 / 160)
     assert lifetime_summary["vllm/lifetime_kv_hit_ratio"] == pytest.approx(60 / 160)
     assert "vllm/request_kv_hit_ratio" not in lifetime_summary
-    assert lifetime_summary["router/rebuild_prompt_tokens"] == 60
-    assert lifetime_summary["router/rebuild_prefill_tokens"] == 40
     assert lifetime_summary["router/kv_block_hit_ratio"] == pytest.approx(0.4)
     assert lifetime_summary["router/scheduling_wait_seconds_mean"] == pytest.approx(0.3)
     assert lifetime_summary["router/priority_queued_ratio"] == 0.5

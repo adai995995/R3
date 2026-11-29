@@ -4,8 +4,6 @@ import pytest
 
 from roll.third_party.vllm.vllm_0_8_4.request_kv_metrics import (
     clear_request_cached_tokens,
-    consume_rebuild_add_message,
-    mark_rebuild_request,
     populate_request_cached_tokens,
     pop_request_cached_tokens,
     pop_request_engine_timing,
@@ -13,18 +11,6 @@ from roll.third_party.vllm.vllm_0_8_4.request_kv_metrics import (
     record_engine_step_timing,
     record_scheduled_request_cached_tokens,
 )
-
-
-def test_rebuild_engine_message_marker_is_request_scoped_and_one_shot():
-    engine_core = SimpleNamespace()
-    rebuild = ("add", SimpleNamespace(request_id="rebuild"))
-    normal = ("add", SimpleNamespace(request_id="normal"))
-
-    assert mark_rebuild_request(engine_core, "rebuild") is True
-    assert consume_rebuild_add_message(engine_core, normal) is False
-    assert consume_rebuild_add_message(engine_core, rebuild) is True
-    assert consume_rebuild_add_message(engine_core, rebuild) is False
-    assert consume_rebuild_add_message(engine_core, ("utility",)) is False
 
 
 def test_records_only_new_request_initial_cached_tokens():

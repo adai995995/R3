@@ -285,9 +285,6 @@ class TrajEnvManager(BaseEnvManager):
                 "vllm/request_prompt_tokens",
                 "vllm/request_cached_prompt_tokens",
                 "vllm/request_prefill_tokens",
-                "router/post_update_rebuild_request",
-                "router/post_update_rebuild_lcp_tokens",
-                "router/rebuild_candidate_request",
                 "router/version_runtime_plan_request",
                 "router/working_set_prefix_selected",
             }

@@ -31,7 +31,7 @@ logger = get_logger()
 def update_request_metric_totals(
     totals: MutableMapping[str, float], request_metrics: Dict[str, Any]
 ) -> None:
-    """Accumulate one completed request, including rebuild-only token totals."""
+    """Accumulate one completed request."""
     for name, value in request_metrics.items():
         # Per-request ratios are observations, not additive counters. The
         # aggregate ratio is derived from summed token/block counters below.
@@ -44,19 +44,6 @@ def update_request_metric_totals(
             continue
         if isinstance(value, (int, float)):
             totals[name] += float(value)
-    if not request_metrics.get("router/post_update_rebuild_request", 0):
-        return
-    totals["router/rebuild_prompt_tokens"] += float(
-        request_metrics.get("vllm/request_prompt_tokens", 0)
-    )
-    if "vllm/request_cached_prompt_tokens" in request_metrics:
-        totals["router/rebuild_cached_prompt_tokens"] += float(
-            request_metrics["vllm/request_cached_prompt_tokens"]
-        )
-    if "vllm/request_prefill_tokens" in request_metrics:
-        totals["router/rebuild_prefill_tokens"] += float(
-            request_metrics["vllm/request_prefill_tokens"]
-        )
 
 
 def summarize_request_metric_totals(
@@ -69,12 +56,6 @@ def summarize_request_metric_totals(
     if cached_tokens is not None:
         metrics[f"vllm/{scope}_kv_hit_ratio"] = (
             cached_tokens / prompt_tokens if prompt_tokens else 0.0
-        )
-    rebuild_prompt = metrics.get("router/rebuild_prompt_tokens", 0.0)
-    rebuild_cached = metrics.get("router/rebuild_cached_prompt_tokens")
-    if rebuild_cached is not None:
-        metrics["router/rebuild_kv_hit_ratio"] = (
-            rebuild_cached / rebuild_prompt if rebuild_prompt else 0.0
         )
     query_blocks = metrics.get(
         "vllm/engine_prefix_cache_query_blocks_delta", 0.0
@@ -175,10 +156,6 @@ def summarize_request_metric_totals(
                 "router/working_set_prefix_selected_ratio",
             ),
             (
-                "router/rebuild_candidate_request",
-                "router/rebuild_candidate_request_ratio",
-            ),
-            (
                 "router/planned_priority_candidate_request",
                 "router/planned_priority_candidate_request_ratio",
             ),
@@ -244,30 +221,6 @@ def summarize_request_metric_totals(
             metrics[derived_name] = (
                 metrics.get(total_name, 0.0) / scheduling_decisions
             )
-    rebuild_requests = metrics.get("router/post_update_rebuild_request", 0.0)
-    if rebuild_requests:
-        metrics["router/post_update_rebuild_wave_size_mean"] = (
-            metrics.get("router/post_update_rebuild_wave_size", 0.0)
-            / rebuild_requests
-        )
-        metrics["router/post_update_rebuild_coalesced_ratio"] = (
-            metrics.get("router/post_update_rebuild_coalesced", 0.0)
-            / rebuild_requests
-        )
-        metrics["router/rebuild_seed_ratio"] = (
-            metrics.get("router/rebuild_seed_request", 0.0)
-            / rebuild_requests
-        )
-        metrics["router/rebuild_follower_ratio"] = (
-            metrics.get("router/rebuild_follower_request", 0.0)
-            / rebuild_requests
-        )
-    rebuild_followers = metrics.get("router/rebuild_follower_request", 0.0)
-    if rebuild_followers:
-        metrics["router/rebuild_follower_wait_seconds_mean"] = (
-            metrics.get("router/rebuild_follower_wait_seconds", 0.0)
-            / rebuild_followers
-        )
     batch_reported = metrics.get("vllm/request_scheduler_batch_reported", 0.0)
     if batch_reported:
         metrics["vllm/request_scheduler_batch_size_mean"] = (
@@ -651,33 +604,6 @@ def build_prefix_fingerprints(
     return fingerprints
 
 
-PrefixDirectoryKey = Tuple[int, str]
-
-
-def build_prefix_directory_keys(
-    prompt_tokens: Sequence[int],
-    prefix_limit: int,
-    block_size: int = 16,
-) -> Tuple[PrefixDirectoryKey, ...]:
-    """Return block-aligned prefix keys from shallowest to deepest."""
-    limit = max(0, min(len(prompt_tokens), int(prefix_limit)))
-    if limit < block_size:
-        return ()
-    depths = tuple(
-        depth
-        for depth in (128, 256, 512, 1024, 2048, 4096, 8192)
-        if depth <= limit
-    )
-    if not depths or depths[-1] != limit:
-        depths = (*depths, limit)
-    return tuple(
-        (int(item["prefix_tokens"]), str(item["fingerprint"]))
-        for item in build_prefix_fingerprints(
-            prompt_tokens[:limit], depths=depths, block_size=block_size
-        )
-    )
-
-
 def build_refresh_request_record(
     runtime_state: TrajectoryRuntimeState,
     *,
@@ -822,103 +748,6 @@ def common_prefix_tokens(left, right, limit: int) -> int:
             break
         count += 1
     return count
-
-
-def select_rebuild_worker(
-    prompt_tokens,
-    worker_prompts,
-    active_dp_ranks,
-    assigned_counts,
-    prefix_limit: int,
-):
-    """Choose the worker whose current rebuild wave is least prefix-similar."""
-    candidates = list(active_dp_ranks)
-    if not candidates:
-        raise RuntimeError("No active DP ranks")
-
-    def score(dp_rank):
-        similarities = [
-            common_prefix_tokens(prompt_tokens, previous, prefix_limit)
-            for previous in worker_prompts.get(dp_rank, [])
-        ]
-        max_similarity = max(similarities, default=0)
-        return max_similarity, assigned_counts.get(dp_rank, 0), dp_rank
-
-    selected = min(candidates, key=score)
-    similarities = [
-        common_prefix_tokens(prompt_tokens, previous, prefix_limit)
-        for previous in worker_prompts.get(selected, [])
-    ]
-    return selected, max(similarities, default=0)
-
-
-def select_prefix_locality_worker(
-    prompt_tokens,
-    worker_prompts,
-    active_dp_ranks,
-    worker_pressure,
-    load_slack: int,
-    prefix_limit: int,
-):
-    """Prefer the current-version working set unless queue pressure is excessive."""
-    candidates = list(active_dp_ranks)
-    if not candidates:
-        raise RuntimeError("No active DP ranks")
-    least_loaded = min(candidates, key=lambda rank: (worker_pressure.get(rank, 0), rank))
-
-    def cached_tokens(dp_rank):
-        return max(
-            (
-                common_prefix_tokens(prompt_tokens, previous, prefix_limit)
-                for previous in worker_prompts.get(dp_rank, [])
-            ),
-            default=0,
-        )
-
-    best_rank = max(
-        candidates,
-        key=lambda rank: (cached_tokens(rank), -worker_pressure.get(rank, 0), -rank),
-    )
-    best_cached = cached_tokens(best_rank)
-    if best_cached <= 0:
-        return least_loaded, "least_loaded", 0
-    if (
-        worker_pressure.get(best_rank, 0)
-        <= worker_pressure.get(least_loaded, 0) + max(0, load_slack)
-    ):
-        return best_rank, "prefix_locality", best_cached
-    return least_loaded, "prefix_load_override", 0
-
-
-def select_prefix_directory_worker(
-    prefix_keys: Sequence[PrefixDirectoryKey],
-    ready_workers: Dict[PrefixDirectoryKey, Set[int]],
-    active_dp_ranks,
-    worker_pressure,
-    load_slack: int,
-):
-    """Use the deepest ready prefix owner without scanning stored prompts."""
-    candidates = list(active_dp_ranks)
-    if not candidates:
-        raise RuntimeError("No active DP ranks")
-    least_loaded = min(
-        candidates, key=lambda rank: (worker_pressure.get(rank, 0), rank)
-    )
-    for prefix_tokens, fingerprint in reversed(tuple(prefix_keys)):
-        owners = ready_workers.get((prefix_tokens, fingerprint), set())
-        owners = [rank for rank in owners if rank in active_dp_ranks]
-        if not owners:
-            continue
-        owner = min(
-            owners, key=lambda rank: (worker_pressure.get(rank, 0), rank)
-        )
-        if (
-            worker_pressure.get(owner, 0)
-            <= worker_pressure.get(least_loaded, 0) + max(0, load_slack)
-        ):
-            return owner, "prefix_directory", int(prefix_tokens)
-        return least_loaded, "prefix_load_override", 0
-    return least_loaded, "least_loaded", 0
 
 
 def select_completion_eta_worker(
@@ -2104,67 +1933,21 @@ class EnvAffinityRouter(Router):
         self.control_plane_profiler_enabled = bool(
             config.get("control_plane_profiler_enabled", False)
         )
-        # Keep the Router-side request gate as an explicit legacy fallback.
-        # Normal version-priority requests should carry their priority into the
-        # inference engine; post-refresh seed/follower ordering is handled by
-        # the bounded rebuild wave below.
         self.router_priority_gate_enabled = bool(
             config.get("router_priority_gate_enabled", False)
         )
         self.priority_max_running_requests = int(
             config.get("priority_max_running_requests", self.max_running_requests)
         )
-        self.priority_rebuild_max_running_requests = max(
-            self.priority_max_running_requests,
-            min(
-                self.max_running_requests,
-                int(
-                    config.get(
-                        "priority_rebuild_max_running_requests",
-                        self.priority_max_running_requests,
-                    )
-                ),
-            ),
-        )
         self.priority_coalesce_seconds = max(
             0.0, float(config.get("priority_coalesce_seconds", 0.0))
         )
         self.priority_batch_deadline = [0.0 for _ in self.workers]
-        self.post_update_rebuild_enabled = bool(
-            config.get("post_update_rebuild_enabled", False)
-        )
-        self.post_update_rebuild_requests = int(
-            config.get("post_update_rebuild_requests", 0)
-        )
-        self.post_update_rebuild_observe_requests = int(
-            config.get(
-                "post_update_rebuild_observe_requests",
-                self.post_update_rebuild_requests,
-            )
-        )
         self.post_update_rebuild_prefix_tokens = int(
-            config.get("post_update_rebuild_prefix_tokens", 2048)
-        )
-        self.post_update_rebuild_coalesce_seconds = max(
-            0.0,
-            float(config.get("post_update_rebuild_coalesce_seconds", 0.0)),
-        )
-        self.post_update_rebuild_seed_slots_per_worker = max(
-            1,
-            int(config.get("post_update_rebuild_seed_slots_per_worker", 2)),
-        )
-        self.post_update_rebuild_min_reuse_requests = max(
-            1,
-            int(config.get("post_update_rebuild_min_reuse_requests", 1)),
-        )
-        self.post_update_rebuild_min_outstanding_per_worker = max(
-            0,
-            int(
-                config.get(
-                    "post_update_rebuild_min_outstanding_per_worker",
-                    self.priority_max_running_requests,
-                )
-            ),
+            config.get(
+                "kv_prefix_match_tokens",
+                config.get("post_update_rebuild_prefix_tokens", 2048),
+            )
         )
         self.soft_locality_enabled = bool(
             config.get("soft_locality_enabled", False)
@@ -2173,7 +1956,7 @@ class EnvAffinityRouter(Router):
             config.get("soft_locality_load_slack", 1)
         )
         self.working_set_routing_enabled = bool(
-            config.get("working_set_routing_enabled", self.post_update_rebuild_enabled)
+            config.get("working_set_routing_enabled", False)
         )
         self.working_set_max_prompts_per_worker = int(
             config.get("working_set_max_prompts_per_worker", 64)
@@ -2204,25 +1987,8 @@ class EnvAffinityRouter(Router):
             1, int(config.get("refresh_profile_max_records", 20000))
         )
         self.rebuild_epoch = None
-        self.rebuild_load_eligible = True
         self.boundary_resumed_at: Dict[int, float] = {}
-        self.rebuild_remaining = 0
-        self.rebuild_target = 0
-        self.rebuild_observe_remaining = 0
-        self.rebuild_candidate_groups = set()
-        self.rebuild_candidate_trajectories = set()
-        self.rebuild_cohort_exact = False
         self.rebuild_seen_trajectories = set()
-        self.rebuild_worker_prompts = defaultdict(list)
-        self.rebuild_assigned_counts = defaultdict(int)
-        self.rebuild_pending = []
-        self.rebuild_coalesce_lock = asyncio.Lock()
-        self.rebuild_flush_task = None
-        self.rebuild_prefix_ready_workers = defaultdict(set)
-        self.rebuild_prefix_warming_workers = defaultdict(set)
-        self.rebuild_prefix_waiters = defaultdict(list)
-        self.prefix_ready_workers = defaultdict(set)
-        self.prefix_keys_by_worker = defaultdict(list)
         self.working_set_worker_prompts = defaultdict(list)
         self.runtime_plan = {}
         self.boundary_recovery_records: List[Dict[str, Any]] = []
@@ -2239,22 +2005,11 @@ class EnvAffinityRouter(Router):
             for _ in self.workers
         ]
 
-    def _is_rebuild_load_eligible(self, plan: Dict[str, Any]) -> bool:
-        minimum = self.post_update_rebuild_min_outstanding_per_worker
-        if minimum <= 0 or "outstanding_trajectories" not in plan:
-            return True
-        worker_count = max(
-            1, int(plan.get("worker_count", len(self.workers)))
-        )
-        outstanding = max(0, int(plan.get("outstanding_trajectories", 0)))
-        return outstanding >= worker_count * minimum
-
     def on_version_resume(self, version=None):
         plan = dict(version) if isinstance(version, dict) else {"version": version}
         epoch = plan.get("version")
         if epoch == self.rebuild_epoch:
             return
-        self._cancel_pending_rebuild_wave()
         self.cache_epoch += 1
         self.rebuild_epoch = epoch
         self.boundary_resumed_at[self.cache_epoch] = time.monotonic()
@@ -2273,338 +2028,14 @@ class EnvAffinityRouter(Router):
             for estimate in plan.get("priority_candidate_estimates", [])
             if estimate.get("group_key") is not None
         }
-        self.rebuild_candidate_groups = set(plan.get("rebuild_candidate_groups", []))
-        self.rebuild_candidate_trajectories = set(
-            str(trajectory_id)
-            for trajectory_id in plan.get("rebuild_candidate_trajectories", [])
-        )
-        self.rebuild_cohort_exact = bool(
-            plan.get("rebuild_cohort_exact", False)
-        )
-        self.rebuild_load_eligible = self._is_rebuild_load_eligible(plan)
-        planned_target = int(
-            plan.get("rebuild_target_trajectories", self.post_update_rebuild_requests)
-        )
-        if not self.rebuild_load_eligible:
-            planned_target = 0
-        elif (
-            not self.rebuild_cohort_exact
-            and not self.rebuild_candidate_groups
-            and planned_target <= 0
-        ):
-            planned_target = self.post_update_rebuild_requests
-        self.rebuild_target = min(
-            max(0, self.post_update_rebuild_requests),
-            max(0, planned_target),
-        )
-        self.rebuild_remaining = self.rebuild_target
-        self.rebuild_observe_remaining = max(
-            self.rebuild_target,
-            max(0, self.post_update_rebuild_observe_requests),
-        )
         self.rebuild_seen_trajectories.clear()
-        self.rebuild_worker_prompts.clear()
-        self.rebuild_assigned_counts.clear()
-        self.rebuild_prefix_ready_workers.clear()
-        self.rebuild_prefix_warming_workers.clear()
-        self.rebuild_prefix_waiters.clear()
-        self.prefix_ready_workers.clear()
-        self.prefix_keys_by_worker.clear()
         self.working_set_worker_prompts.clear()
-        # A refresh invalidates KV, but the previous trajectory-to-worker map is
-        # still a safe, balanced fallback. Keep it unless a rebuild cluster has
-        # enough followers to justify changing placement.
-
-    def _cancel_pending_rebuild_wave(self):
-        task = self.rebuild_flush_task
-        if task is not None and not task.done():
-            task.cancel()
-        pending = self.rebuild_pending
-        self.rebuild_pending = []
-        self.rebuild_flush_task = None
-        for item in pending:
-            future = item.get("future")
-            if future is not None and not future.done():
-                future.set_result(None)
-        waiters = self.rebuild_prefix_waiters
-        self.rebuild_prefix_waiters = defaultdict(list)
-        for prefix_waiters in waiters.values():
-            for item in prefix_waiters:
-                future = item.get("future")
-                if future is not None and not future.done():
-                    future.set_result(None)
 
     def _observe_first_epoch_request(self, trajectory_id: str) -> bool:
         if trajectory_id in self.rebuild_seen_trajectories:
             return False
         self.rebuild_seen_trajectories.add(trajectory_id)
-        self.rebuild_observe_remaining = max(0, self.rebuild_observe_remaining - 1)
         return True
-
-    async def _flush_rebuild_wave(self):
-        if self.post_update_rebuild_coalesce_seconds > 0:
-            await asyncio.sleep(self.post_update_rebuild_coalesce_seconds)
-        async with self.rebuild_coalesce_lock:
-            pending = self.rebuild_pending
-            self.rebuild_pending = []
-            self.rebuild_flush_task = None
-            if not pending:
-                return
-            pending.sort(
-                key=lambda item: build_runtime_priority_key(
-                    item["runtime_state"], self.priority_candidate_ranks
-                )
-            )
-            wave_size = len(pending)
-            groups = {}
-            for item in pending:
-                prefix_keys = build_prefix_directory_keys(
-                    item["prompt_tokens"],
-                    self.post_update_rebuild_prefix_tokens,
-                )
-                item["prefix_keys"] = prefix_keys
-                cluster_key = (
-                    prefix_keys[-1]
-                    if prefix_keys
-                    else (0, f'trajectory:{item["trajectory_id"]}')
-                )
-                item["cluster_key"] = cluster_key
-                groups.setdefault(cluster_key, []).append(item)
-
-            active_ranks = sorted(self.active_dp_ranks)
-            for cluster_key, cluster in groups.items():
-                # One seed per worker preserves rollout parallelism. Additional
-                # same-prefix requests wait until a seed publishes current-epoch KV.
-                seed_count = min(
-                    len(cluster),
-                    max(
-                        1,
-                        len(active_ranks)
-                        * self.post_update_rebuild_seed_slots_per_worker,
-                    ),
-                )
-                reuse_requests = len(cluster) - seed_count
-                if reuse_requests < self.post_update_rebuild_min_reuse_requests:
-                    # No realizable reuse in this wave. Preserve the normal
-                    # affinity path instead of perturbing placement for a
-                    # reconstruction plan that cannot save any prefill.
-                    for item in cluster:
-                        if not item["future"].done():
-                            item["future"].set_result(None)
-                    continue
-                cluster_seed_workers = set()
-                for index, item in enumerate(cluster):
-                    if index >= seed_count:
-                        item["wave_size"] = wave_size
-                        item["wait_started"] = time.perf_counter()
-                        self.rebuild_prefix_waiters[cluster_key].append(item)
-                        continue
-                    dp_rank = min(
-                        active_ranks,
-                        key=lambda rank: (
-                            int(rank in cluster_seed_workers),
-                            self.rebuild_assigned_counts.get(rank, 0),
-                            self._worker_pressure().get(rank, 0),
-                            rank,
-                        ),
-                    )
-                    cluster_seed_workers.add(dp_rank)
-                    self.rebuild_assigned_counts[dp_rank] += 1
-                    self.rebuild_prefix_warming_workers[cluster_key].add(dp_rank)
-                    if not item["future"].done():
-                        item["future"].set_result(
-                            (
-                                dp_rank,
-                                0,
-                                wave_size,
-                                cluster_key,
-                                "seed",
-                                self.cache_epoch,
-                                0.0,
-                            )
-                        )
-
-    async def _prepare_first_epoch_request(
-        self,
-        runtime_state: TrajectoryRuntimeState,
-        trajectory_id: str,
-        prompt_tokens,
-    ):
-        """Observe an epoch request and optionally join its bounded rebuild wave."""
-        future = None
-        async with self.rebuild_coalesce_lock:
-            first_epoch_request = self._observe_first_epoch_request(trajectory_id)
-            rebuild_candidate = (
-                trajectory_id in self.rebuild_candidate_trajectories
-                if self.rebuild_cohort_exact
-                else runtime_state.group_key in self.rebuild_candidate_groups
-            )
-            rebuild_fallback = (
-                not self.rebuild_cohort_exact
-                and (
-                    not self.rebuild_candidate_groups
-                    or self.rebuild_observe_remaining <= self.rebuild_remaining
-                )
-            )
-            if (
-                self.post_update_rebuild_enabled
-                and self.rebuild_remaining > 0
-                and first_epoch_request
-                and (rebuild_candidate or rebuild_fallback)
-                and len(prompt_tokens) > 0
-            ):
-                future = asyncio.get_running_loop().create_future()
-                self.rebuild_pending.append(
-                    {
-                        "runtime_state": runtime_state,
-                        "trajectory_id": trajectory_id,
-                        "prompt_tokens": prompt_tokens,
-                        "future": future,
-                    }
-                )
-                self.rebuild_remaining -= 1
-                if self.rebuild_flush_task is None:
-                    self.rebuild_flush_task = asyncio.create_task(
-                        self._flush_rebuild_wave()
-                    )
-        assignment = await future if future is not None else None
-        return first_epoch_request, assignment
-
-    def _register_prefix_keys_ready(self, dp_rank: int, prompt_tokens) -> None:
-        keys = build_prefix_directory_keys(
-            prompt_tokens, self.post_update_rebuild_prefix_tokens
-        )
-        if not keys:
-            return
-        worker_keys = self.prefix_keys_by_worker[dp_rank]
-        max_keys = max(1, self.working_set_max_prompts_per_worker) * 8
-        for key in keys:
-            owners = self.prefix_ready_workers[key]
-            if dp_rank in owners:
-                continue
-            owners.add(dp_rank)
-            worker_keys.append(key)
-        while len(worker_keys) > max_keys:
-            evicted = worker_keys.pop(0)
-            owners = self.prefix_ready_workers.get(evicted)
-            if owners is None:
-                continue
-            owners.discard(dp_rank)
-            if not owners:
-                self.prefix_ready_workers.pop(evicted, None)
-
-    def _invalidate_prefix_worker(self, dp_rank: int) -> None:
-        for key in self.prefix_keys_by_worker.pop(dp_rank, []):
-            owners = self.prefix_ready_workers.get(key)
-            if owners is not None:
-                owners.discard(dp_rank)
-                if not owners:
-                    self.prefix_ready_workers.pop(key, None)
-        for mapping in (
-            self.rebuild_prefix_ready_workers,
-            self.rebuild_prefix_warming_workers,
-        ):
-            for key in list(mapping):
-                mapping[key].discard(dp_rank)
-                if not mapping[key]:
-                    mapping.pop(key, None)
-
-    async def _complete_rebuild_seed(
-        self,
-        *,
-        cache_epoch: int,
-        cluster_key: PrefixDirectoryKey,
-        dp_rank: int,
-        prompt_tokens,
-        success: bool,
-    ) -> None:
-        """Publish a seed's KV and release same-prefix followers conservatively."""
-        async with self.rebuild_coalesce_lock:
-            if cache_epoch != self.cache_epoch:
-                return
-            warming = self.rebuild_prefix_warming_workers.get(cluster_key, set())
-            warming.discard(dp_rank)
-            if not warming:
-                self.rebuild_prefix_warming_workers.pop(cluster_key, None)
-            if success:
-                self.rebuild_prefix_ready_workers[cluster_key].add(dp_rank)
-                self._register_prefix_keys_ready(dp_rank, prompt_tokens)
-
-            waiters = self.rebuild_prefix_waiters.get(cluster_key, [])
-            if not waiters:
-                return
-            ready = sorted(self.rebuild_prefix_ready_workers.get(cluster_key, set()))
-            warming_count = len(
-                self.rebuild_prefix_warming_workers.get(cluster_key, set())
-            )
-            if not ready:
-                if warming_count:
-                    return
-                replacement = waiters.pop(0)
-                replacement_rank = min(
-                    self.active_dp_ranks,
-                    key=lambda rank: (self._worker_pressure().get(rank, 0), rank),
-                )
-                self.rebuild_prefix_warming_workers[cluster_key].add(
-                    replacement_rank
-                )
-                future = replacement["future"]
-                if not future.done():
-                    future.set_result(
-                        (
-                            replacement_rank,
-                            0,
-                            replacement["wave_size"],
-                            cluster_key,
-                            "seed",
-                            self.cache_epoch,
-                            max(
-                                0.0,
-                                time.perf_counter()
-                                - replacement["wait_started"],
-                            ),
-                        )
-                    )
-                return
-
-            release_count = (
-                len(waiters)
-                if warming_count == 0
-                else max(1, math.ceil(len(waiters) / (warming_count + 1)))
-            )
-            assigned = defaultdict(int)
-            for _ in range(min(release_count, len(waiters))):
-                follower = waiters.pop(0)
-                if warming_count:
-                    follower_rank = dp_rank
-                else:
-                    follower_rank = min(
-                        ready,
-                        key=lambda rank: (
-                            self._worker_pressure().get(rank, 0)
-                            + assigned[rank],
-                            rank,
-                        ),
-                    )
-                assigned[follower_rank] += 1
-                future = follower["future"]
-                if not future.done():
-                    future.set_result(
-                        (
-                            follower_rank,
-                            int(cluster_key[0]),
-                            follower["wave_size"],
-                            cluster_key,
-                            "follower",
-                            self.cache_epoch,
-                            max(
-                                0.0,
-                                time.perf_counter() - follower["wait_started"],
-                            ),
-                        )
-                    )
-            if not waiters:
-                self.rebuild_prefix_waiters.pop(cluster_key, None)
 
     def on_runtime_plan_update(self, plan=None):
         revised = dict(plan) if isinstance(plan, dict) else {}
@@ -2614,7 +2045,6 @@ class EnvAffinityRouter(Router):
             self.runtime_plan.get("revision", 0)
         ):
             return
-        self._cancel_pending_rebuild_wave()
         self.runtime_plan = revised
         priority_candidates = (
             revised.get("priority_candidate_groups", [])
@@ -2630,39 +2060,6 @@ class EnvAffinityRouter(Router):
             for estimate in revised.get("priority_candidate_estimates", [])
             if estimate.get("group_key") is not None
         }
-        self.rebuild_candidate_groups = set(
-            str(group_key)
-            for group_key in revised.get("rebuild_candidate_groups", [])
-        )
-        self.rebuild_candidate_trajectories = set(
-            str(trajectory_id)
-            for trajectory_id in revised.get(
-                "rebuild_candidate_trajectories", []
-            )
-        )
-        self.rebuild_cohort_exact = bool(
-            revised.get("rebuild_cohort_exact", False)
-        )
-        self.rebuild_load_eligible = self._is_rebuild_load_eligible(revised)
-        planned_target = int(
-            revised.get("rebuild_target_trajectories", self.rebuild_target)
-        )
-        if not self.rebuild_load_eligible:
-            planned_target = 0
-        self.rebuild_target = min(
-            max(0, self.post_update_rebuild_requests),
-            max(0, planned_target),
-        )
-        assigned = sum(self.rebuild_assigned_counts.values())
-        self.rebuild_remaining = max(0, self.rebuild_target - assigned)
-        self.rebuild_observe_remaining = max(
-            0,
-            max(
-                self.rebuild_target,
-                max(0, self.post_update_rebuild_observe_requests),
-            )
-            - len(self.rebuild_seen_trajectories),
-        )
 
     def _apply_engine_kv_feedback(self, dp_rank: int, response_metrics):
         """Feed exact engine counters back into Router's worker-local cache state."""
@@ -2686,10 +2083,7 @@ class EnvAffinityRouter(Router):
         )
         invalidated = 0
         if resets:
-            self._invalidate_prefix_worker(dp_rank)
             self.working_set_worker_prompts.pop(dp_rank, None)
-            self.rebuild_worker_prompts.pop(dp_rank, None)
-            self.rebuild_assigned_counts.pop(dp_rank, None)
             affected = [
                 key
                 for key, assigned_rank in self.src_rank2_dp_rank.items()
@@ -2762,10 +2156,6 @@ class EnvAffinityRouter(Router):
             runtime_state.trajectory_id if isinstance(priority, dict) else str(routing_key)
         )
         prompt_tokens = payload.get("input_ids", [])
-        # Most requests resume an existing trajectory and use O(1) sticky
-        # affinity. Build cross-trajectory prefix keys only when that affinity
-        # is unavailable and the prefix directory can affect placement.
-        prefix_keys = ()
         if runtime_state.group_id >= 0 and runtime_state.episode_id >= 0:
             self.latest_trajectory_progress[runtime_state.trajectory_id] = (
                 build_router_progress_snapshot(runtime_state, len(prompt_tokens))
@@ -2773,13 +2163,6 @@ class EnvAffinityRouter(Router):
             while len(self.latest_trajectory_progress) > 4096:
                 self.latest_trajectory_progress.pop(next(iter(self.latest_trajectory_progress)))
         decision_started = time.perf_counter()
-        rebuild_request = False
-        rebuild_lcp_tokens = 0
-        rebuild_candidate = (
-            runtime_state.trajectory_id in self.rebuild_candidate_trajectories
-            if self.rebuild_cohort_exact
-            else runtime_state.group_key in self.rebuild_candidate_groups
-        )
         priority_candidate = (
             runtime_state.group_key in self.priority_candidate_ranks
         )
@@ -2803,27 +2186,16 @@ class EnvAffinityRouter(Router):
         routing_prepare_started = (
             time.perf_counter() if profile_control else 0.0
         )
-        if track_trajectory:
-            first_epoch_request, rebuild_assignment = (
-                await self._prepare_first_epoch_request(
-                    runtime_state,
-                    epoch_trajectory_id,
-                    prompt_tokens,
-                )
-            )
-        else:
-            first_epoch_request, rebuild_assignment = False, None
+        first_epoch_request = (
+            self._observe_first_epoch_request(epoch_trajectory_id)
+            if track_trajectory
+            else False
+        )
         routing_prepare_seconds = (
             max(0.0, time.perf_counter() - routing_prepare_started)
             if profile_control
             else 0.0
         )
-        rebuild_wave_size = 0
-        rebuild_cluster_key = None
-        rebuild_role = "none"
-        rebuild_assignment_epoch = self.cache_epoch
-        rebuild_follower_wait_seconds = 0.0
-        rebuild_seed_resolved = False
         # Atomic routing assignment under lock to prevent TOCTOU race with shrink/expand
         routing_lock_wait_started = (
             time.perf_counter() if profile_control else 0.0
@@ -2854,23 +2226,7 @@ class EnvAffinityRouter(Router):
                     int(self.src_rank_last_prompt_tokens.get(routing_key, 0)),
                 )
 
-            if rebuild_assignment is not None:
-                (
-                    dp_rank,
-                    rebuild_lcp_tokens,
-                    rebuild_wave_size,
-                    rebuild_cluster_key,
-                    rebuild_role,
-                    rebuild_assignment_epoch,
-                    rebuild_follower_wait_seconds,
-                ) = rebuild_assignment
-                rebuild_request = True
-                route_reason = f"rebuild_{rebuild_role}"
-                if dp_rank != affinity_rank:
-                    self.src_rank2_dp_rank[routing_key] = dp_rank
-                    self.src_rank_cache_epoch.pop(routing_key, None)
-                    self.src_rank_last_prompt_tokens.pop(routing_key, None)
-            elif affinity_rank is None:
+            if affinity_rank is None:
                 if completion_eta_model_ready:
                     dp_rank, route_reason, eta_estimate = (
                         select_completion_eta_worker(
@@ -2903,19 +2259,6 @@ class EnvAffinityRouter(Router):
                     )
                     predicted_prefill_tokens = int(
                         eta_estimate["prefill_tokens"]
-                    )
-                elif self.working_set_routing_enabled and len(prompt_tokens) > 0:
-                    prefix_keys = build_prefix_directory_keys(
-                        prompt_tokens, self.post_update_rebuild_prefix_tokens
-                    )
-                    dp_rank, route_reason, estimated_cached_tokens = (
-                        select_prefix_directory_worker(
-                            prefix_keys,
-                            self.prefix_ready_workers,
-                            self.active_dp_ranks,
-                            worker_pressure,
-                            self.soft_locality_load_slack,
-                        )
                     )
                 else:
                     dp_rank, route_reason = select_soft_locality_worker(
@@ -3003,11 +2346,6 @@ class EnvAffinityRouter(Router):
                 dp_rank,
                 priority,
                 request_id,
-                max_running_requests=(
-                    self.priority_rebuild_max_running_requests
-                    if rebuild_request
-                    else None
-                ),
             )
         else:
             (
@@ -3031,17 +2369,12 @@ class EnvAffinityRouter(Router):
             )
             engine_request_priority = None
             worker_payload = payload
-            if rebuild_request or (
-                self.engine_priority_scheduling_enabled and scheduling_enabled
-            ):
-                worker_payload = dict(payload)
             if self.engine_priority_scheduling_enabled and scheduling_enabled:
+                worker_payload = dict(payload)
                 engine_request_priority = build_engine_request_priority(
                     runtime_state, self.priority_candidate_ranks
                 )
                 worker_payload["_roll_request_priority"] = engine_request_priority
-            if rebuild_request:
-                worker_payload["_roll_prefill_rebuild"] = True
             request_cache_epoch = self.cache_epoch
             request_boundary_version = self.rebuild_epoch
             request_boundary_resumed_at = self.boundary_resumed_at.get(
@@ -3172,13 +2505,6 @@ class EnvAffinityRouter(Router):
             if request_succeeded and request_cache_epoch == self.cache_epoch:
                 self.src_rank_cache_epoch[routing_key] = request_cache_epoch
                 self.src_rank_last_prompt_tokens[routing_key] = len(prompt_tokens)
-                if rebuild_role != "seed" and (
-                    first_epoch_request
-                    or not affinity_candidate
-                    or route_reason == "prefix_directory"
-                    or rebuild_role == "follower"
-                ):
-                    self._register_prefix_keys_ready(dp_rank, prompt_tokens)
                 if self.completion_eta_routing_enabled:
                     cached_prompts = self.working_set_worker_prompts[dp_rank]
                     cached_prompts.append(
@@ -3192,23 +2518,6 @@ class EnvAffinityRouter(Router):
                     max_prompts = max(1, self.working_set_max_prompts_per_worker)
                     if len(cached_prompts) > max_prompts:
                         del cached_prompts[:-max_prompts]
-            if rebuild_role == "seed" and rebuild_cluster_key is not None:
-                if profile_control:
-                    post_response_cpu_seconds += max(
-                        0.0,
-                        time.thread_time() - post_response_cpu_started,
-                    )
-                await self._complete_rebuild_seed(
-                    cache_epoch=rebuild_assignment_epoch,
-                    cluster_key=rebuild_cluster_key,
-                    dp_rank=dp_rank,
-                    prompt_tokens=prompt_tokens,
-                    success=request_succeeded,
-                )
-                post_response_cpu_started = (
-                    time.thread_time() if profile_control else 0.0
-                )
-                rebuild_seed_resolved = True
             post_response_control_seconds = (
                 max(
                     0.0,
@@ -3259,20 +2568,6 @@ class EnvAffinityRouter(Router):
                 "router/working_set_prefix_selected": int(
                     route_reason in ("prefix_locality", "prefix_directory")
                 ),
-                "router/rebuild_selected": int(
-                    route_reason.startswith("rebuild_")
-                ),
-                "router/rebuild_seed_request": int(rebuild_role == "seed"),
-                "router/rebuild_follower_request": int(
-                    rebuild_role == "follower"
-                ),
-                "router/rebuild_follower_wait_seconds": (
-                    rebuild_follower_wait_seconds
-                ),
-                "router/rebuild_candidate_request": int(rebuild_candidate),
-                "router/rebuild_load_eligible": int(
-                    self.rebuild_load_eligible
-                ),
                 "router/planned_priority_candidate_request": int(
                     priority_candidate
                 ),
@@ -3303,11 +2598,7 @@ class EnvAffinityRouter(Router):
                         self.engine_priority_scheduling_enabled
                         or not self.router_priority_gate_enabled
                     )
-                    else (
-                        self.priority_rebuild_max_running_requests
-                        if rebuild_request
-                        else self.priority_max_running_requests
-                    )
+                    else self.priority_max_running_requests
                 ),
                 "router/engine_priority_scheduling_enabled": int(
                     self.engine_priority_scheduling_enabled
@@ -3322,13 +2613,6 @@ class EnvAffinityRouter(Router):
                     engine_request_priority or 0
                 ),
                 "router/router_priority_gate_used": int(has_priority_slot),
-                "router/rebuild_burst_request": int(
-                    rebuild_request
-                    and self.router_priority_gate_enabled
-                    and not self.engine_priority_scheduling_enabled
-                    and self.priority_rebuild_max_running_requests
-                    > self.priority_max_running_requests
-                ),
                 "router/selected_worker_pressure": selected_pressure,
                 "router/soft_locality_estimated_cached_tokens": estimated_cached_tokens,
                 "router/completion_eta_model_ready": int(
@@ -3376,31 +2660,9 @@ class EnvAffinityRouter(Router):
                 "group_key": runtime_state.group_key,
                 "trajectory_id": runtime_state.trajectory_id,
             }
-            if rebuild_request:
-                response_metrics.update({
-                    "router/post_update_rebuild_request": 1,
-                    "router/post_update_rebuild_lcp_tokens": rebuild_lcp_tokens,
-                    "router/post_update_rebuild_dp_rank": dp_rank,
-                    "router/post_update_rebuild_wave_size": rebuild_wave_size,
-                    "router/post_update_rebuild_coalesced": int(
-                        rebuild_wave_size > 1
-                    ),
-                })
             return response
         finally:
             self.running_requests[dp_rank].remove(request_id)
-            if (
-                rebuild_role == "seed"
-                and rebuild_cluster_key is not None
-                and not rebuild_seed_resolved
-            ):
-                await self._complete_rebuild_seed(
-                    cache_epoch=rebuild_assignment_epoch,
-                    cluster_key=rebuild_cluster_key,
-                    dp_rank=dp_rank,
-                    prompt_tokens=prompt_tokens,
-                    success=False,
-                )
             # Cleanup tracking (on both success and abort paths)
             self.request_id_2_src_rank.pop(request_id, None)
             if has_priority_slot:

@@ -5,7 +5,7 @@ import time
 from typing import Any, Optional
 
 from vllm.v1.core.sched.scheduler import Scheduler
-from vllm.v1.engine.core import EngineCore, EngineCoreProc
+from vllm.v1.engine.core import EngineCore
 
 
 logger = logging.getLogger(__name__)
@@ -19,35 +19,6 @@ _PATCH_MARKER = "_roll_request_kv_metrics_patch"
 _ENGINE_STEP_PATCH_MARKER = "_roll_engine_step_timing_patch"
 _UTILITY_METHOD = "roll_pop_request_kv_metrics"
 POP_ENGINE_TIMING_UTILITY = "roll_pop_request_engine_timing"
-_ENGINE_INPUT_PATCH_MARKER = "_roll_rebuild_input_coalesce_patch"
-MARK_REBUILD_REQUEST_UTILITY = "roll_mark_rebuild_request"
-_REBUILD_REQUEST_IDS_ATTR = "_roll_rebuild_request_ids"
-REBUILD_INPUT_COALESCE_SECONDS = 0.005
-
-
-def mark_rebuild_request(engine_core: Any, request_id: str) -> bool:
-    """Mark a request for one idle-engine admission coalescing window."""
-    request_ids = getattr(engine_core, _REBUILD_REQUEST_IDS_ATTR, None)
-    if request_ids is None:
-        request_ids = set()
-        setattr(engine_core, _REBUILD_REQUEST_IDS_ATTR, request_ids)
-    request_ids.add(str(request_id))
-    return True
-
-
-def consume_rebuild_add_message(engine_core: Any, message: Any) -> bool:
-    """Consume the marker when its EngineCore ADD message arrives."""
-    if not isinstance(message, (tuple, list)) or len(message) < 2:
-        return False
-    request = message[1]
-    request_id = getattr(request, "request_id", None)
-    request_ids = getattr(engine_core, _REBUILD_REQUEST_IDS_ATTR, None)
-    if request_id is None or not request_ids or request_id not in request_ids:
-        return False
-    request_ids.remove(request_id)
-    return True
-
-
 def record_scheduled_request_cached_tokens(
     scheduler: Any,
     scheduler_output: Any,
@@ -241,9 +212,7 @@ def install_request_kv_metrics_patch() -> None:
 
     original_schedule = Scheduler.schedule
     original_abort_requests = EngineCore.abort_requests
-    original_add_request = EngineCore.add_request
     original_engine_step = EngineCore.step
-    original_process_input_queue = EngineCoreProc._process_input_queue
 
     def schedule_with_request_kv_metrics(self, *args, **kwargs):
         scheduler_output = original_schedule(self, *args, **kwargs)
@@ -255,58 +224,23 @@ def install_request_kv_metrics_patch() -> None:
         clear_request_cached_tokens(self, request_ids)
         return result
 
-    def add_request_with_rebuild_marker_cleanup(self, request):
-        request_ids = getattr(self, _REBUILD_REQUEST_IDS_ATTR, None)
-        if request_ids is not None:
-            request_ids.discard(request.request_id)
-        return original_add_request(self, request)
-
     def engine_step_with_timing(self, *args, **kwargs):
         started = time.perf_counter()
         output = original_engine_step(self, *args, **kwargs)
         record_engine_step_timing(self, time.perf_counter() - started)
         return output
 
-    def process_input_queue_with_rebuild_coalescing(self):
-        if self.global_unfinished_reqs or self.scheduler.has_requests():
-            return original_process_input_queue(self)
-
-        rebuild_request_received = False
-        while not self.global_unfinished_reqs and not self.scheduler.has_requests():
-            message = self.input_queue.get()
-            rebuild_request_received = (
-                consume_rebuild_add_message(self, message)
-                or rebuild_request_received
-            )
-            self._handle_client_request(*message)
-
-        if rebuild_request_received:
-            time.sleep(REBUILD_INPUT_COALESCE_SECONDS)
-        while not self.input_queue.empty():
-            message = self.input_queue.get_nowait()
-            consume_rebuild_add_message(self, message)
-            self._handle_client_request(*message)
-
     setattr(schedule_with_request_kv_metrics, _PATCH_MARKER, True)
     Scheduler.schedule = schedule_with_request_kv_metrics
     EngineCore.abort_requests = abort_requests_with_kv_cleanup
-    EngineCore.add_request = add_request_with_rebuild_marker_cleanup
     setattr(engine_step_with_timing, _ENGINE_STEP_PATCH_MARKER, True)
     EngineCore.step = engine_step_with_timing
-    setattr(
-        process_input_queue_with_rebuild_coalescing,
-        _ENGINE_INPUT_PATCH_MARKER,
-        True,
-    )
-    EngineCoreProc._process_input_queue = process_input_queue_with_rebuild_coalescing
     setattr(EngineCore, _UTILITY_METHOD, pop_request_kv_metrics)
     setattr(EngineCore, POP_ENGINE_TIMING_UTILITY, pop_request_engine_timing)
-    setattr(EngineCore, MARK_REBUILD_REQUEST_UTILITY, mark_rebuild_request)
 
 
 __all__ = [
     "clear_request_cached_tokens",
-    "consume_rebuild_add_message",
     "install_request_kv_metrics_patch",
     "populate_request_cached_tokens",
     "pop_request_kv_metrics",
@@ -314,7 +248,5 @@ __all__ = [
     "pop_request_engine_timing",
     "record_engine_step_timing",
     "record_scheduled_request_cached_tokens",
-    "mark_rebuild_request",
-    "MARK_REBUILD_REQUEST_UTILITY",
     "POP_ENGINE_TIMING_UTILITY",
 ]

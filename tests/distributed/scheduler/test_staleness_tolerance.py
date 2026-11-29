@@ -182,57 +182,6 @@ def test_version_priority_consumes_oldest_ready_group_without_head_blocking():
     asyncio.run(run_test())
 
 
-def test_gpu_rebuild_candidates_are_exact_unfinished_trajectories():
-    queue = GroupQueue(
-        group_id=2,
-        progress_bar=None,
-        group_size=2,
-        group_size_redundancy=0,
-        max_traj_per_env=1,
-        async_generation_ratio=0,
-        staleness_tolerance=4,
-        group_filter=NeverFilter(),
-        scheduling_policy="version_priority",
-    )
-    group = GroupData(group_id=2, episode_id=7, create_step=1)
-    queue.groups[7] = group
-    queue.update_progress_snapshots(
-        [
-            {
-                "trajectory_id": "invested",
-                "group_id": 2,
-                "episode_id": 7,
-                "env_id": 0,
-                "actions_completed": 4,
-                "inference_calls": 4,
-                "completed": False,
-            },
-            {
-                "trajectory_id": "reset-only",
-                "group_id": 2,
-                "episode_id": 7,
-                "env_id": 1,
-                "actions_completed": 0,
-                "inference_calls": 0,
-                "completed": False,
-            },
-            {
-                "trajectory_id": "already-complete",
-                "group_id": 2,
-                "episode_id": 7,
-                "env_id": 2,
-                "actions_completed": 5,
-                "inference_calls": 5,
-                "completed": True,
-            },
-        ]
-    )
-
-    assert queue.gpu_invested_trajectory_candidates(group) == [
-        ("invested", 4, 0)
-    ]
-
-
 def test_router_progress_does_not_overwrite_environment_runtime_phase():
     queue = GroupQueue(
         group_id=2,
@@ -427,132 +376,6 @@ def test_progress_reconcile_waits_for_observed_progress_before_repeating():
     assert after_progress["revision"] == 2
 
 
-def test_state_feedback_acts_on_latest_update_not_lagging_starvation_ewma():
-    manager = make_adaptive_manager()
-    manager.dynamic_reserve_enabled = True
-    manager.dynamic_reserve_controller = "state_feedback"
-    manager.dynamic_reserve_shadow_mode = False
-    manager.dynamic_reserve_signal_patience = 1
-    manager.dynamic_reserve_cooldown_versions = 0
-    manager.dynamic_reserve_warmup_versions = 0
-    manager.dynamic_reserve_min = 0
-    manager.dynamic_reserve_max = 8
-    manager.dynamic_reserve_additive_step = 1
-    manager.dynamic_starvation_high = 0.1
-    manager.dynamic_reserve_stale_high = 0.25
-    manager.dynamic_queue_high = 0.2
-    manager.dynamic_tool_wait_high = 0.5
-    manager.version_runtime_starvation_ewma = 0.8
-    manager.version_runtime_last_outcome = VersionRuntimeOutcome(
-        plan_id="version-0-revision-0",
-        forecast_id="version-0-estimator-0",
-        version=0,
-        final_revision=0,
-        predicted_existing_supply=4,
-        actual_existing_valid_slots=4,
-        admitted_trajectories=4,
-        completed_valid_slots=4,
-        consumed_valid_slots=4,
-        learner_wait_seconds=0,
-        next_batch_latency_seconds=0,
-        starvation_fraction=0,
-        waste_fraction=0,
-        queue_pressure=0,
-        inference_ready_trajectories=4,
-    )
-
-    manager._update_dynamic_reserve(1)
-
-    assert manager.adaptive_reserve == 0
-    assert manager.dynamic_reserve_update_reason == 0
-
-
-def test_state_feedback_requires_sustained_evidence_before_downscaling():
-    manager = make_adaptive_manager()
-    manager.dynamic_reserve_enabled = True
-    manager.dynamic_reserve_controller = "state_feedback"
-    manager.dynamic_reserve_shadow_mode = False
-    manager.adaptive_reserve = 4
-    manager.dynamic_reserve_signal_patience = 1
-    manager.dynamic_reserve_downscale_patience = 3
-    manager.dynamic_reserve_cooldown_versions = 0
-    manager.dynamic_reserve_warmup_versions = 0
-    manager.dynamic_reserve_min = 0
-    manager.dynamic_reserve_max = 8
-    manager.dynamic_reserve_additive_step = 1
-    manager.dynamic_starvation_high = 0.02
-    manager.dynamic_reserve_stale_high = 0.25
-    manager.dynamic_queue_high = 0.2
-    manager.dynamic_tool_wait_high = 0.5
-    manager.version_runtime_last_outcome = VersionRuntimeOutcome(
-        plan_id="version-0-revision-0",
-        forecast_id="version-0-estimator-0",
-        version=0,
-        final_revision=0,
-        predicted_existing_supply=4,
-        actual_existing_valid_slots=4,
-        admitted_trajectories=4,
-        completed_valid_slots=4,
-        consumed_valid_slots=4,
-        learner_wait_seconds=0,
-        next_batch_latency_seconds=0,
-        starvation_fraction=0,
-        waste_fraction=0.5,
-        queue_pressure=0,
-        inference_ready_trajectories=4,
-        projected_next_batch_supply=4,
-    )
-
-    manager._update_dynamic_reserve(1)
-    manager._update_dynamic_reserve(2)
-    assert manager.adaptive_reserve == 4
-
-    manager._update_dynamic_reserve(3)
-    assert manager.adaptive_reserve == 3
-
-
-def test_state_feedback_does_not_downscale_when_next_batch_is_undersupplied():
-    manager = make_adaptive_manager()
-    manager.dynamic_reserve_enabled = True
-    manager.dynamic_reserve_controller = "state_feedback"
-    manager.dynamic_reserve_shadow_mode = False
-    manager.adaptive_reserve = 4
-    manager.dynamic_reserve_signal_patience = 1
-    manager.dynamic_reserve_downscale_patience = 1
-    manager.dynamic_reserve_cooldown_versions = 0
-    manager.dynamic_reserve_warmup_versions = 0
-    manager.dynamic_reserve_min = 0
-    manager.dynamic_reserve_max = 8
-    manager.dynamic_reserve_additive_step = 1
-    manager.dynamic_starvation_high = 0.02
-    manager.dynamic_reserve_stale_high = 0.25
-    manager.dynamic_queue_high = 0.2
-    manager.dynamic_tool_wait_high = 0.5
-    manager.version_runtime_last_outcome = VersionRuntimeOutcome(
-        plan_id="version-0-revision-0",
-        forecast_id="version-0-estimator-0",
-        version=0,
-        final_revision=0,
-        predicted_existing_supply=2,
-        actual_existing_valid_slots=2,
-        admitted_trajectories=4,
-        completed_valid_slots=2,
-        consumed_valid_slots=2,
-        learner_wait_seconds=0,
-        next_batch_latency_seconds=0,
-        starvation_fraction=0,
-        waste_fraction=0.5,
-        queue_pressure=0,
-        inference_ready_trajectories=2,
-        projected_next_batch_supply=2,
-    )
-
-    manager._update_dynamic_reserve(1)
-
-    assert manager.adaptive_reserve == 4
-    assert manager.dynamic_reserve_update_reason == 12
-
-
 def test_shutdown_records_merge_snapshot_submitted_during_collection():
     manager_class = GroupQueueManager.__ray_metadata__.modified_class
     records, duplicates_removed = manager_class._deduplicate_shutdown_records(
@@ -636,7 +459,7 @@ def test_runtime_controller_owns_reconcile_delta_without_mutating_state():
     assert revised.admission_capacity == 3
 
 
-def test_admission_reconcile_preserves_scheduling_and_kv_decisions():
+def test_admission_reconcile_preserves_scheduling_decisions():
     controller = VersionAwareRuntimeController()
     state = VersionRuntimeState(
         version=3,
@@ -649,11 +472,6 @@ def test_admission_reconcile_preserves_scheduling_and_kv_decisions():
         group_size=1,
         staleness_tolerance=2,
         invested_candidate_groups=((1, 1, 1, 2, 1),),
-        gpu_invested_candidate_groups=((1, 1, 1, 2, 1),),
-        gpu_invested_candidate_trajectories=(
-            ("trajectory-1", 1, 1, 0, 1, 2),
-        ),
-        exact_rebuild_cohort=True,
     )
     active_plan = controller.decide(state)
     reconcile_state = VersionRuntimeState(
@@ -667,11 +485,6 @@ def test_admission_reconcile_preserves_scheduling_and_kv_decisions():
         group_size=1,
         staleness_tolerance=2,
         invested_candidate_groups=((2, 2, 2, 7, 1),),
-        gpu_invested_candidate_groups=((2, 2, 2, 7, 1),),
-        gpu_invested_candidate_trajectories=(
-            ("trajectory-2", 2, 2, 0, 1, 7),
-        ),
-        exact_rebuild_cohort=True,
     )
 
     revised = controller.decide(
@@ -690,12 +503,6 @@ def test_admission_reconcile_preserves_scheduling_and_kv_decisions():
     assert revised.admission_budget == active_plan.admission_budget + 1
     assert revised.priority_candidate_groups == (
         active_plan.priority_candidate_groups
-    )
-    assert revised.rebuild_candidate_groups == (
-        active_plan.rebuild_candidate_groups
-    )
-    assert revised.rebuild_candidate_trajectories == (
-        active_plan.rebuild_candidate_trajectories
     )
 
 

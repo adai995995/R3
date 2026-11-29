@@ -463,28 +463,6 @@ class VllmStrategy(InferenceStrategy):
                 lora_int_id = lora_int_ids[0]
                 lora_request = LoRARequest(lora_name=f"{lora_int_id}", lora_int_id=lora_int_id, lora_path="dummy_lora_path")
 
-        rebuild_admission_marked = bool(payload.get("_roll_prefill_rebuild", False))
-        rebuild_marker_registered = False
-        if (
-            rebuild_admission_marked
-            and Version(vllm.__version__) == Version("0.8.4")
-        ):
-            from roll.third_party.vllm.vllm_0_8_4.request_kv_metrics import (
-                MARK_REBUILD_REQUEST_UTILITY,
-            )
-
-            try:
-                await self.model.engine_core.call_utility_async(
-                    MARK_REBUILD_REQUEST_UTILITY,
-                    payload["rid"],
-                )
-                rebuild_marker_registered = True
-            except Exception:
-                logger.warning(
-                    "Failed to register rebuild request with vLLM EngineCore",
-                    exc_info=True,
-                )
-
         request_priority = request_priority_from_payload(payload)
         result_generator = self.model.generate(
             prompt=prompt,
@@ -545,10 +523,6 @@ class VllmStrategy(InferenceStrategy):
         )
         result["metrics"] = {
             "vllm/request_prompt_tokens": prompt_tokens,
-            "vllm/rebuild_admission_marked": int(rebuild_admission_marked),
-            "vllm/rebuild_admission_marker_registered": int(
-                rebuild_marker_registered
-            ),
         }
         timing_metrics = request_timing_metrics(output)
         result["metrics"].update(timing_metrics)
