@@ -4937,10 +4937,7 @@ class GroupQueueManager:
             if (
                 horizon_seconds is not None
                 and estimate is not None
-                and (
-                    not estimate.feasible
-                    or estimate.eta_seconds > max(0.0, horizon_seconds)
-                )
+                and not estimate.feasible
             ):
                 continue
             bucket = supply["unfinished_group_buckets"].get(key)
@@ -5049,6 +5046,49 @@ class GroupQueueManager:
         admitted_groups = min(desired_groups, available_groups)
         if admitted_groups <= 0:
             self.version_runtime_live_timely_supply = expected_supply
+            scheduling = self.version_runtime_controller.scheduling.decide(
+                VersionRuntimeState(
+                    version=current_step,
+                    learner_demand=self.rollout_batch_size,
+                    safety_reserve=self.adaptive_reserve,
+                    expected_existing_supply=expected_supply,
+                    outstanding_trajectories=outstanding,
+                    max_outstanding_trajectories=(
+                        self.max_outstanding_trajectories
+                        if self.max_outstanding_trajectories is not None
+                        else outstanding
+                    ),
+                    admission_width=width,
+                    group_size=self.group_size,
+                    staleness_tolerance=self.staleness_tolerance,
+                    invested_candidate_groups=tuple(
+                        supply["invested_candidate_groups"]
+                    ),
+                    admission_enabled=True,
+                    priority_enabled=(
+                        self.scheduling_policy == "version_priority"
+                    ),
+                    revision=self.version_runtime_revision,
+                    candidate_estimates=tuple(supply["candidate_estimates"]),
+                )
+            )
+            if (
+                scheduling.candidate_groups
+                != self.version_runtime_plan.priority_candidate_groups
+            ):
+                self.version_runtime_revision += 1
+                self.version_runtime_plan = replace(
+                    self.version_runtime_plan,
+                    revision=self.version_runtime_revision,
+                    priority_enabled=scheduling.enabled,
+                    priority_deadline_version=scheduling.deadline_version,
+                    priority_candidate_groups=scheduling.candidate_groups,
+                    priority_candidate_estimates=scheduling.candidate_estimates,
+                    plan_id=version_runtime_plan_id(
+                        current_step, self.version_runtime_revision
+                    ),
+                )
+                return self.version_runtime_plan.to_dict()
             return None
 
         touched = set()
