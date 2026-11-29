@@ -1,0 +1,114 @@
+defaults:
+  - agent_val_appworld_qwen3_4b_fifo_c32_seed91_50step
+  - _self_
+
+exp_name: phase0_appworld_qwen3_8b_4l4r_b32_areal_6step
+output_dir: ./output/phase0_appworld_qwen3_8b_4l4r_b32_areal_6step
+render_save_dir: ./output/phase0_appworld_qwen3_8b_4l4r_b32_areal_6step/render
+checkpoint_config:
+  type: file_system
+  output_dir: ./output/phase0_appworld_qwen3_8b_4l4r_b32_areal_6step/checkpoints
+
+pretrain: Qwen/Qwen3-8B
+reward_pretrain: Qwen/Qwen3-8B
+
+max_steps: 6
+eval_steps: 0
+save_steps: -1
+enable_checkpointing: false
+save_final_checkpoint: false
+resume_from_checkpoint: false
+
+seed: 91
+rollout_seed: 91
+rollout_batch_size: 32
+val_batch_size: 16
+sequence_length: 32768
+async_generation_ratio: 1
+trajectory_staleness_tolerance: 2
+max_outstanding_trajectories: 96
+max_actions_per_traj: 20
+max_tokens_per_step: 512
+
+control_plane_profiler_enabled: true
+version_boundary_profiler_enabled: true
+version_boundary_profiler_max_records: 4096
+
+adv_estimator: grpo
+reward_normalization:
+  grouping: traj_group_id
+  norm_mean_type: group
+  norm_std_type: group
+
+trajectory_admission_policy: outstanding_watermark
+trajectory_scheduling_policy: fifo
+version_adaptive_progress_floor_enabled: false
+dynamic_admission_reserve_enabled: false
+
+actor_train:
+  device_mapping: list(range(0,4))
+  training_args:
+    per_device_train_batch_size: 1
+    gradient_accumulation_steps: 32
+  strategy_args:
+    strategy_name: megatron_train
+    strategy_config:
+      tensor_model_parallel_size: 2
+      pipeline_model_parallel_size: 1
+      expert_model_parallel_size: 1
+      context_parallel_size: 2
+      sequence_parallel: true
+      use_distributed_optimizer: true
+      recompute_granularity: full
+
+actor_infer:
+  device_mapping: list(range(4,8))
+  strategy_args:
+    strategy_name: vllm
+    strategy_config:
+      gpu_memory_utilization: 0.80
+      block_size: 16
+      max_num_seqs: 16
+      max_model_len: ${sequence_length}
+      max_num_batched_tokens: ${sequence_length}
+      enable_prefix_caching: true
+      enable_chunked_prefill: true
+      scheduling_policy: fcfs
+
+train_env_manager:
+  max_env_num_per_worker: 4
+  num_env_groups: 24
+  group_size: 4
+  tags: [AppWorld]
+  num_groups_partition: [24]
+  group_seed_base: 919100
+
+custom_envs:
+  AppWorld:
+    env_type: appworld
+    max_steps: ${max_actions_per_traj}
+    max_tokens_per_step: ${max_tokens_per_step}
+    http_timeout: 3600
+    env_manager_cls: roll.pipeline.agentic.env_manager.version_aware_proxy_env_manager.VersionAwareProxyEnvManager
+    agent_runner_cls: roll.pipeline.agentic.agent_runner.appworld_runner.AppWorldRunner
+    use_thread_lock: false
+    env_config:
+      server_host: http://127.0.0.1
+      server_base_port: 18200
+      server_count: 96
+      task_split: train
+      task_ids: null
+      tool_call_parser: qwen25
+      trajectory_mode: traj
+      reward_granularity: binary
+      enable_thinking: false
+
+router_args:
+  router_name: EnvAffinityRouter
+  max_running_requests: 256
+  router_config:
+    engine_priority_scheduling_enabled: false
+    router_priority_gate_enabled: false
+    working_set_routing_enabled: false
+    soft_locality_enabled: false
+    completion_eta_routing_enabled: false

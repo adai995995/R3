@@ -116,10 +116,17 @@ class VersionAwareProxyEnvManager(ProxyEnvManager):
             )
 
     def _tool_calls(self) -> int:
-        return sum(
+        history_tool_calls = sum(
             len(item.get("response_message", {}).get("tool_calls") or [])
             for item in self.history
         )
+        runner_metrics = getattr(self.agent_runner, "runtime_metrics", {}) or {}
+        values = (
+            history_tool_calls,
+            self._episode_result.get("tool_calls", 0),
+            runner_metrics.get("tool_calls", 0),
+        )
+        return max(int(value or 0) for value in values)
 
     def _request_metric_total(self, name: str) -> float:
         total = 0.0

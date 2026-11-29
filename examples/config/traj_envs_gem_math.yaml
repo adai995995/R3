@@ -106,7 +106,9 @@ gem_math:
     env_type: "roll_math"
     max_steps: ${max_actions_per_traj}
     max_tokens_per_step: ${max_tokens_per_step}
-    env_manager_cls: ${env_manager_cls}
+    env_manager_cls: roll.pipeline.agentic.env_manager.version_aware_proxy_env_manager.VersionAwareProxyEnvManager
+    agent_runner_cls: roll.pipeline.agentic.agent_runner.gem_runner.GEMRunner
+    use_thread_lock: false
     agent_system_template: ${math_agent_system_template}
     agent_template: ${math_agent_template}
     env_config:
@@ -114,6 +116,9 @@ gem_math:
       dataset_name: /ufs_500T/xxl/agentic/version_driven/data/dapo-math-17k-processed.parquet
       question_key: prompt
       answer_key: solution
+      trajectory_mode: traj
+      reward_granularity: binary
+      enable_thinking: false
     tool_wrapper:
       wrapper_args:
         tool_reward: 0

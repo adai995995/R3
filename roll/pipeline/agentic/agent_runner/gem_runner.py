@@ -109,9 +109,12 @@ class GEMRunner(AgentRunner):
                     messages.append({"role": "assistant", "content": assistant_content})
 
                     step_started = time.perf_counter()
-                    obs_text, reward, terminated, truncated, _ = self.env.step(assistant_content)
-                    tool_wall_seconds += max(0.0, time.perf_counter() - step_started)
-                    tool_calls += 1
+                    obs_text, reward, terminated, truncated, step_info = self.env.step(assistant_content)
+                    step_elapsed = max(0.0, time.perf_counter() - step_started)
+                    used_tool = bool(isinstance(step_info, dict) and step_info.get("use_tool", False))
+                    if used_tool or not (terminated or truncated):
+                        tool_wall_seconds += step_elapsed
+                        tool_calls += 1
                     self.runtime_metrics = {
                         "tool_calls": float(tool_calls),
                         "tool_wall_seconds": float(tool_wall_seconds),
@@ -121,11 +124,14 @@ class GEMRunner(AgentRunner):
                     if terminated or truncated:
                         break
 
-                    user_content = self._render_observation(
-                        obs_text,
-                        turn_idx=turn_index + 1,
-                        actions_left=self.max_steps - turn_index,
-                    )
+                    if used_tool:
+                        user_content = obs_text
+                    else:
+                        user_content = self._render_observation(
+                            obs_text,
+                            turn_idx=turn_index + 1,
+                            actions_left=self.max_steps - turn_index,
+                        )
                     messages.append({"role": "user", "content": user_content})
         except httpx.HTTPError as e:
             self.logger.error(f"[GEMRunner] HTTP error at step {len(rewards)}: {e}")
@@ -140,6 +146,10 @@ class GEMRunner(AgentRunner):
             status="Finished",
             score=float(sum(rewards)),
             step_scores=rewards,
+            metrics={
+                "tool_calls": tool_calls,
+                "tool_wall_seconds": tool_wall_seconds,
+            },
         )
 
     def teardown(self) -> None:

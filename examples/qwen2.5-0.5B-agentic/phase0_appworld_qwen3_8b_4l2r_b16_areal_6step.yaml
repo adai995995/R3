@@ -1,0 +1,35 @@
+defaults:
+  - phase0_appworld_qwen3_8b_4l4r_b32_areal_6step
+  - _self_
+
+exp_name: phase0_appworld_qwen3_8b_4l2r_b16_areal_6step
+output_dir: ./output/phase0_appworld_qwen3_8b_4l2r_b16_areal_6step
+render_save_dir: ./output/phase0_appworld_qwen3_8b_4l2r_b16_areal_6step/render
+checkpoint_config:
+  type: file_system
+  output_dir: ./output/phase0_appworld_qwen3_8b_4l2r_b16_areal_6step/checkpoints
+
+rollout_batch_size: 16
+max_outstanding_trajectories: 48
+
+actor_train:
+  device_mapping: list(range(0,4))
+  training_args:
+    per_device_train_batch_size: 1
+    gradient_accumulation_steps: 16
+
+actor_infer:
+  device_mapping: list(range(4,6))
+
+train_env_manager:
+  max_env_num_per_worker: 4
+  num_env_groups: 12
+  group_size: 4
+  tags: [AppWorld]
+  num_groups_partition: [12]
+  group_seed_base: 919100
+
+custom_envs:
+  AppWorld:
+    env_config:
+      server_count: 48
