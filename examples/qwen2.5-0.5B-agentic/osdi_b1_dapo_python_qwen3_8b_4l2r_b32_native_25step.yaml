@@ -1,0 +1,17 @@
+defaults:
+  - osdi_b1_dapo_python_qwen3_8b_4l2r_b32_common_25step
+  - _self_
+
+exp_name: osdi_b1_dapo_python_qwen3_8b_4l2r_b32_native_25step
+output_dir: ./output/osdi_b1_dapo_python_qwen3_8b_4l2r_b32_native_25step
+render_save_dir: ./output/osdi_b1_dapo_python_qwen3_8b_4l2r_b32_native_25step/render
+checkpoint_config:
+  type: file_system
+  output_dir: ./output/osdi_b1_dapo_python_qwen3_8b_4l2r_b32_native_25step/checkpoints
+
+trajectory_admission_policy: step
+fixed_step_admission_trajectories: null
+max_outstanding_trajectories: null
+trajectory_scheduling_policy: fifo
+version_adaptive_progress_floor_enabled: false
+dynamic_admission_reserve_enabled: false

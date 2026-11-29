@@ -1,4 +1,5 @@
 import json
+import re
 import time
 from typing import Any, Dict, List, Optional
 
@@ -158,6 +159,24 @@ class TauBenchRunner(AgentRunner):
                     next_message = dict(response["choices"][0]["message"])
                     next_message.setdefault("role", "assistant")
                     action = self._message_to_action(next_message)
+                    if (
+                        action.name == self._respond_action_name
+                        and isinstance(getattr(action, "kwargs", None), dict)
+                        and isinstance(action.kwargs.get("content"), str)
+                    ):
+                        cleaned_content = re.sub(
+                            r"<think>.*?</think>\s*",
+                            "",
+                            action.kwargs["content"],
+                            flags=re.DOTALL,
+                        )
+                        if "</think>" in cleaned_content:
+                            cleaned_content = (
+                                cleaned_content.split("</think>", 1)[-1].lstrip()
+                            )
+                        action.kwargs["content"] = (
+                            cleaned_content or action.kwargs["content"]
+                        )
                     env_step_started = time.monotonic()
                     env_response = self.env.step(action)
                     env_step_seconds = time.monotonic() - env_step_started

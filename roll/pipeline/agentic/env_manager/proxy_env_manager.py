@@ -242,11 +242,16 @@ class ProxyEnvManager(BaseEnvManager):
 
         tools_obj = [Tool.model_validate(t) for t in raw_tools] if raw_tools else []
 
+        effective_enable_thinking = (
+            bool(self.env_config.config.get("enable_thinking", False))
+            if track_trajectory
+            else False
+        )
         message_tracker = self.message_tracker
         if not track_trajectory:
             message_tracker = MessageTracker(
                 self.tokenizer,
-                enable_thinking=self.env_config.config.get("enable_thinking", False),
+                enable_thinking=effective_enable_thinking,
                 enable_fork=False,
             )
 
@@ -281,7 +286,7 @@ class ProxyEnvManager(BaseEnvManager):
         )
         generation_config = self.worker_config.generating_args.to_dict()
         generation_config["max_new_tokens"] = min(max_new_tokens, self.pipeline_config.sequence_length)
-        generation_config["enable_thinking"] = self.env_config.config.get("enable_thinking", False)
+        generation_config["enable_thinking"] = effective_enable_thinking
         lm_input.meta_info["src_rank"] = self.env_config["env_id"]
         lm_input.meta_info["request_role"] = request_role
         lm_input.meta_info["track_trajectory"] = track_trajectory

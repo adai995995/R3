@@ -1,0 +1,35 @@
+defaults:
+  - osdi_b1_appworld_qwen3_8b_4l2r_b32_common_25step
+  - _self_
+
+exp_name: osdi_b2_appworld_qwen3_8b_4l2r_b32_m2_only_25step
+output_dir: ./output/osdi_b2_appworld_qwen3_8b_4l2r_b32_m2_only_25step
+render_save_dir: ./output/osdi_b2_appworld_qwen3_8b_4l2r_b32_m2_only_25step/render
+checkpoint_config:
+  type: file_system
+  output_dir: ./output/osdi_b2_appworld_qwen3_8b_4l2r_b32_m2_only_25step/checkpoints
+
+trajectory_admission_policy: outstanding_watermark
+max_outstanding_trajectories: 96
+version_adaptive_progress_floor_enabled: false
+dynamic_admission_reserve_enabled: false
+
+trajectory_scheduling_policy: version_priority
+actor_infer:
+  strategy_args:
+    strategy_config:
+      scheduling_policy: priority
+
+router_args:
+  router_name: EnvAffinityRouter
+  max_running_requests: 256
+  router_config:
+    engine_priority_scheduling_enabled: true
+    router_priority_gate_enabled: false
+    working_set_routing_enabled: true
+    working_set_max_prompts_per_worker: 64
+    soft_locality_enabled: true
+    soft_locality_load_slack: 1
+    completion_eta_routing_enabled: true
+    completion_eta_ewma_alpha: 0.2
+    completion_eta_locality_slack_seconds: 0.15

@@ -1,0 +1,29 @@
+defaults:
+  - osdi_b1_appworld_qwen3_8b_4l2r_b32_common_25step
+  - _self_
+
+exp_name: osdi_b1b_appworld_qwen3_8b_4l2r_b32_cap_4b_c128_25step
+output_dir: ./output/osdi_b1b_appworld_qwen3_8b_4l2r_b32_cap_4b_c128_25step
+render_save_dir: ./output/osdi_b1b_appworld_qwen3_8b_4l2r_b32_cap_4b_c128_25step/render
+checkpoint_config:
+  type: file_system
+  output_dir: ./output/osdi_b1b_appworld_qwen3_8b_4l2r_b32_cap_4b_c128_25step/checkpoints
+
+trajectory_admission_policy: outstanding_watermark
+max_outstanding_trajectories: 128
+trajectory_scheduling_policy: fifo
+version_adaptive_progress_floor_enabled: false
+dynamic_admission_reserve_enabled: false
+
+train_env_manager:
+  max_env_num_per_worker: 4
+  num_env_groups: 32
+  group_size: 4
+  tags: [AppWorld]
+  num_groups_partition: [32]
+  group_seed_base: 919100
+
+custom_envs:
+  AppWorld:
+    env_config:
+      server_count: 128

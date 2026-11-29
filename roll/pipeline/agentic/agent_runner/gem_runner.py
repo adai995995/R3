@@ -124,6 +124,12 @@ class GEMRunner(AgentRunner):
                     if terminated or truncated:
                         break
 
+                    if isinstance(obs_text, str) and len(obs_text) > 3000:
+                        obs_text = (
+                            obs_text[:1800]
+                            + "\n...[stdout truncated]...\n"
+                            + obs_text[-1000:]
+                        )
                     if used_tool:
                         user_content = obs_text
                     else:
@@ -140,6 +146,10 @@ class GEMRunner(AgentRunner):
                 score=0.0,
                 step_scores=rewards,
                 agent_exit_reason=f"HTTP error: {e}",
+                metrics={
+                    "tool_calls": tool_calls,
+                    "tool_wall_seconds": tool_wall_seconds,
+                },
             )
 
         return EpisodeResult(

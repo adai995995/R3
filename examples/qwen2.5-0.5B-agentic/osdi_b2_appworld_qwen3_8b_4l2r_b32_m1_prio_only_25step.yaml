@@ -1,0 +1,20 @@
+defaults:
+  - osdi_b1_appworld_qwen3_8b_4l2r_b32_helm_full_25step
+  - _self_
+
+exp_name: osdi_b2_appworld_qwen3_8b_4l2r_b32_m1_prio_only_25step
+output_dir: ./output/osdi_b2_appworld_qwen3_8b_4l2r_b32_m1_prio_only_25step
+render_save_dir: ./output/osdi_b2_appworld_qwen3_8b_4l2r_b32_m1_prio_only_25step/render
+checkpoint_config:
+  type: file_system
+  output_dir: ./output/osdi_b2_appworld_qwen3_8b_4l2r_b32_m1_prio_only_25step/checkpoints
+
+router_args:
+  router_name: EnvAffinityRouter
+  max_running_requests: 256
+  router_config:
+    engine_priority_scheduling_enabled: true
+    router_priority_gate_enabled: false
+    working_set_routing_enabled: false
+    soft_locality_enabled: false
+    completion_eta_routing_enabled: false

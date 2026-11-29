@@ -51,4 +51,4 @@ custom_envs:
       tool_call_parser: qwen25
       trajectory_mode: traj
       reward_granularity: binary
-      enable_thinking: false
+      enable_thinking: true

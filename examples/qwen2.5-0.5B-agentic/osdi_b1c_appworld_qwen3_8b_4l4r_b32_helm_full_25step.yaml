@@ -1,0 +1,13 @@
+defaults:
+  - osdi_b1_appworld_qwen3_8b_4l2r_b32_helm_full_25step
+  - _self_
+
+exp_name: osdi_b1c_appworld_qwen3_8b_4l4r_b32_helm_full_25step
+output_dir: ./output/osdi_b1c_appworld_qwen3_8b_4l4r_b32_helm_full_25step
+render_save_dir: ./output/osdi_b1c_appworld_qwen3_8b_4l4r_b32_helm_full_25step/render
+checkpoint_config:
+  type: file_system
+  output_dir: ./output/osdi_b1c_appworld_qwen3_8b_4l4r_b32_helm_full_25step/checkpoints
+
+actor_infer:
+  device_mapping: list(range(4,8))

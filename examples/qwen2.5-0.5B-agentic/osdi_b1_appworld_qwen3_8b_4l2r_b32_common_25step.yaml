@@ -1,0 +1,12 @@
+defaults:
+  - phase0_appworld_qwen3_8b_4l2r_b32_thinking_areal_6step
+  - _self_
+
+exp_name: osdi_b1_appworld_qwen3_8b_4l2r_b32_common_25step
+output_dir: ./output/osdi_b1_appworld_qwen3_8b_4l2r_b32_common_25step
+render_save_dir: ./output/osdi_b1_appworld_qwen3_8b_4l2r_b32_common_25step/render
+checkpoint_config:
+  type: file_system
+  output_dir: ./output/osdi_b1_appworld_qwen3_8b_4l2r_b32_common_25step/checkpoints
+
+max_steps: 25
