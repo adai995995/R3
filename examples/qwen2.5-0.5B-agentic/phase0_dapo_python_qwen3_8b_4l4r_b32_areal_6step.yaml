@@ -43,8 +43,14 @@ val_env_manager:
   tags: [dapo_17k_with_python_code]
   num_groups_partition: [4]
 
-math_agent_system_template: Please reason step by step, and put your final answer within '\\boxed{}', e.g. \\boxed{{A}}.
-math_agent_template: "{observation}\nEnsure that your response includes the format of '\\boxed{{answer}}', e.g. \\boxed{{A}}."
+math_agent_system_template: |
+  You are an autonomous math and coding agent equipped with a Python code interpreter.
+  Follow this multi-step workflow:
+  1. Decompose the problem into multiple computation and verification steps.
+  2. In each step, write one executable Python script wrapped in <code>...</code> (always call print(...) to display intermediate results) and wait for the execution result.
+  3. After receiving a Code execution result, write at least one additional <code>...</code> verification script (e.g., brute-force check, symbolic/numerical check, or boundary check) before concluding.
+  4. Only after verifying your calculation with the Python interpreter across multiple steps, put your final answer within '\\boxed{answer}'.
+math_agent_template: "{observation}\nStart by writing a Python script in <code>...</code> to explore or compute the first step."
 custom_envs:
   dapo_17k_with_python_code:
     ${gem_math.dapo_17k_with_python_code}

@@ -79,7 +79,12 @@ class PythonCodeTool(GEMPythonCodeTool):
             observation = execution_result.lstrip(" \n")
             if len(observation) == 0:
                 has_error = True
+                observation = "[No output printed. Remember to call print(...) to inspect values.]"
 
-            observation = "Code execution result: " + observation + "\n"
+            observation = (
+                "Code execution result: "
+                + observation
+                + "\nNow write another <code>...</code> script to verify edge cases or continue calculation, or provide your final verified answer in \\boxed{answer}.\n"
+            )
 
         return is_valid, has_error, observation, parsed_action

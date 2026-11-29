@@ -26,6 +26,7 @@ class MathEnv(GEMMathEnv):
             answer_key: str = "answer",
             seed: int = 0,
             mode: str = "train",
+            max_steps: int = 1,
             **_,
     ):
         Env.__init__(self)
@@ -33,6 +34,8 @@ class MathEnv(GEMMathEnv):
         self.question_key = question_key
         self.answer_key = answer_key
         self.mode = mode
+        self.max_steps = max(1, int(max_steps or 1))
+        self.curr_step = 0
         split = split or "train"
 
         # Convert train/val mode to sample/traversal for GlobalDataset
@@ -54,6 +57,7 @@ class MathEnv(GEMMathEnv):
     def reset(self, seed: Optional[None] = None) -> Tuple[str, dict[str, Any]]:
         """Sample a question from the dataset."""
         Env.reset(self, seed)
+        self.curr_step = 0
         data: Optional[Dict] = ray.get(self.dataset.get_data_item.remote(seed=seed))
         if data is None:
             return None, None
@@ -65,11 +69,32 @@ class MathEnv(GEMMathEnv):
     def step(
         self, action: str
     ) -> Tuple[str, SupportsFloat, bool, bool, dict[str, Any]]:
+        self.curr_step = getattr(self, "curr_step", 0) + 1
         model_answer = extract_last_boxed_answer(action)
         action_is_valid = True
         if model_answer is None:
             reward = 0
             action_is_valid = False
+            if self.curr_step < getattr(self, "max_steps", 1):
+                metrics = {
+                    "action_is_valid": action_is_valid,
+                    "success": False,
+                    "raw_reward": 0,
+                }
+                metrics_agg_mode = {
+                    "action_is_valid": "mean",
+                    "success": "last",
+                    "raw_reward": "last",
+                }
+                obs = (
+                    "No valid Python <code>...</code> snippet or final \\boxed{answer} found in your response. "
+                    "Please write an executable Python script wrapped in <code>...</code> (using print() to inspect outputs) "
+                    "to compute or verify the result, or put your final answer in \\boxed{answer}."
+                )
+                return obs, reward, False, False, {
+                    "metrics": metrics,
+                    "metrics_agg_mode": metrics_agg_mode,
+                }
         else:
             res = self.mp_pool.apply_async(
                 self.check_correct, (model_answer, self.answer)
