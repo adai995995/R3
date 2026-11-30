@@ -1,0 +1,59 @@
+defaults:
+  - osdi_b4_dapo_python_qwen3_32b_8l8r_b32_common_20step
+  - _self_
+
+exp_name: osdi_b4_dapo_python_qwen3_32b_8l8r_b32_helm_full_20step
+output_dir: ./output/osdi_b4_dapo_python_qwen3_32b_8l8r_b32_helm_full_20step
+render_save_dir: ./output/osdi_b4_dapo_python_qwen3_32b_8l8r_b32_helm_full_20step/render
+checkpoint_config:
+  type: file_system
+  output_dir: ./output/osdi_b4_dapo_python_qwen3_32b_8l8r_b32_helm_full_20step/checkpoints
+
+# --- Module 1: Version-Adaptive Admission + Two-Timescale Corrections ---
+trajectory_admission_policy: version_adaptive
+max_outstanding_trajectories: 96
+version_adaptive_progress_floor_enabled: true
+adaptive_admission_reserve_trajectories: 0
+adaptive_admission_bootstrap_reserve_groups: 0
+adaptive_admission_initial_finish_ratio: 0.5
+adaptive_admission_ewma_alpha: 0.5
+adaptive_admission_bucketed_finish_enabled: true
+adaptive_admission_bucket_min_samples: 2
+adaptive_admission_safe_forecast_enabled: false
+version_runtime_reconcile_wait_seconds: 3.0
+version_runtime_reconcile_interval_seconds: 0.5
+version_runtime_max_revisions_per_version: 4
+
+dynamic_admission_reserve_enabled: true
+dynamic_admission_reserve_controller: latency_hill_climb
+dynamic_admission_reserve_shadow_mode: false
+dynamic_admission_reserve_min: 0
+dynamic_admission_reserve_max: 64
+dynamic_admission_reserve_additive_step: 0
+dynamic_admission_reserve_auto_step_fraction: 0.25
+dynamic_admission_reserve_warmup_versions: 0
+dynamic_admission_utility_window_versions: 2
+dynamic_admission_utility_improvement_margin: 0.03
+dynamic_admission_utility_settle_versions: 0
+dynamic_admission_queue_idle_fraction: 0.01
+
+# --- Module 2: Version-Aware Priority Scheduling & Completion-ETA Placement ---
+trajectory_scheduling_policy: version_priority
+actor_infer:
+  strategy_args:
+    strategy_config:
+      scheduling_policy: priority
+
+router_args:
+  router_name: EnvAffinityRouter
+  max_running_requests: 256
+  router_config:
+    engine_priority_scheduling_enabled: true
+    router_priority_gate_enabled: false
+    working_set_routing_enabled: true
+    working_set_max_prompts_per_worker: 64
+    soft_locality_enabled: true
+    soft_locality_load_slack: 1
+    completion_eta_routing_enabled: true
+    completion_eta_ewma_alpha: 0.2
+    completion_eta_locality_slack_seconds: 0.15

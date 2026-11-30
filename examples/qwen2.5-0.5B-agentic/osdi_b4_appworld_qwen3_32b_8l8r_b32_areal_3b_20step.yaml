@@ -1,0 +1,16 @@
+defaults:
+  - osdi_b4_appworld_qwen3_32b_8l8r_b32_common_20step
+  - _self_
+
+exp_name: osdi_b4_appworld_qwen3_32b_8l8r_b32_areal_3b_20step
+output_dir: ./output/osdi_b4_appworld_qwen3_32b_8l8r_b32_areal_3b_20step
+render_save_dir: ./output/osdi_b4_appworld_qwen3_32b_8l8r_b32_areal_3b_20step/render
+checkpoint_config:
+  type: file_system
+  output_dir: ./output/osdi_b4_appworld_qwen3_32b_8l8r_b32_areal_3b_20step/checkpoints
+
+trajectory_admission_policy: outstanding_watermark
+max_outstanding_trajectories: 96
+trajectory_scheduling_policy: fifo
+version_adaptive_progress_floor_enabled: false
+dynamic_admission_reserve_enabled: false

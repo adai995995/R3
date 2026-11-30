@@ -1,0 +1,50 @@
+defaults:
+  - osdi_b1_dapo_python_qwen3_8b_4l2r_b32_common_25step
+  - _self_
+
+exp_name: osdi_b4_dapo_python_qwen3_32b_8l8r_b32_common_20step
+output_dir: ./output/osdi_b4_dapo_python_qwen3_32b_8l8r_b32_common_20step
+render_save_dir: ./output/osdi_b4_dapo_python_qwen3_32b_8l8r_b32_common_20step/render
+checkpoint_config:
+  type: file_system
+  output_dir: ./output/osdi_b4_dapo_python_qwen3_32b_8l8r_b32_common_20step/checkpoints
+
+pretrain: /ufs_500T/models/Qwen3-32B
+reward_pretrain: /ufs_500T/models/Qwen3-32B
+num_nodes: 2
+num_gpus_per_node: 8
+max_steps: 20
+
+actor_train:
+  device_mapping: list(range(0,8))
+  training_args:
+    per_device_train_batch_size: 1
+    gradient_accumulation_steps: 16
+  strategy_args:
+    strategy_name: megatron_train
+    strategy_config:
+      tensor_model_parallel_size: 4
+      pipeline_model_parallel_size: 1
+      expert_model_parallel_size: 1
+      context_parallel_size: 1
+      sequence_parallel: true
+      use_distributed_optimizer: true
+      recompute_granularity: full
+
+reference:
+  device_mapping: list(range(0,8))
+
+actor_infer:
+  device_mapping: list(range(8,16))
+  strategy_args:
+    strategy_name: vllm
+    strategy_config:
+      gpu_memory_utilization: 0.85
+      block_size: 16
+      tensor_parallel_size: 4
+      max_num_seqs: 16
+      max_model_len: ${sequence_length}
+      max_num_batched_tokens: ${sequence_length}
+      enable_prefix_caching: true
+      enable_chunked_prefill: true
+      scheduling_policy: fcfs
